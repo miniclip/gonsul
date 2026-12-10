@@ -43,7 +43,9 @@ func start() {
 
 	// Build all dependencies for our application
 	hookHttpServer := app.NewHookHttp(cfg, logger)
-	httpClient := &http.Client{Timeout: time.Second * time.Duration(cfg.GetTimeout())}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = cfg.GetTLSConfig()
+	httpClient := &http.Client{Transport: transport, Timeout: time.Second * time.Duration(cfg.GetTimeout())}
 	exp := exporter.NewExporter(cfg, logger)
 	imp := importer.NewImporter(cfg, logger, httpClient)
 	sigChannel := make(chan os.Signal)
