@@ -20,19 +20,18 @@ build:
 	@echo "=== Done ==="
 
 # Generates the needed mocks
-GOPATH?=${HOME}/go
+MOCKERY=go run github.com/vektra/mockery/v2@v2.53.8 --all --output ./tests/mocks
 mocks:
 	@echo "=== Generating mocks ==="
 	rm -rf ./tests/mocks/*.go
-	go install github.com/vektra/mockery/v2/.../
-	CGO_ENABLED=0 $(GOPATH)/bin/mockery --all --output ./tests/mocks --dir ./app/
-	CGO_ENABLED=0 $(GOPATH)/bin/mockery --all --output ./tests/mocks --dir ./internal/
+	$(MOCKERY) --dir ./app/
+	$(MOCKERY) --dir ./internal/
 	@echo "=== Done ==="
 
 # Validates the correct format of the code
 fmt:
 	@echo "=== Validating code compliance ==="
-	gofmt -l -e ${SRC}
+	@test -z "$$(gofmt -l -e ${SRC} | tee /dev/stderr)"
 	@echo "=== Done ==="
 
 # Runs our unit tests
