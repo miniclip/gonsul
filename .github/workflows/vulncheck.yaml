@@ -1,0 +1,46 @@
+name: 'Vulnerability check'
+
+# Weekly, so new advisories surface even when nothing changes here.
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+  push:
+    branches:
+      - 'master'
+    paths:
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/vulncheck.yaml'
+  pull_request:
+    branches:
+      - 'master'
+    paths:
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/vulncheck.yaml'
+permissions:
+  contents: read
+  issues: write
+jobs:
+  govulncheck:
+    runs-on: 'ubuntu-latest'
+    steps:
+      - name: Checkout repo
+        uses: 'actions/checkout@v7'
+      - name: Install Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable # what the Docker image is built with; stdlib advisories depend on it
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Open an issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: 'Weekly vulnerability check failed'
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[]')" ]; then
+            gh issue create --title "$TITLE" --body "govulncheck reported vulnerabilities (or failed) on master: $RUN"
+          fi
