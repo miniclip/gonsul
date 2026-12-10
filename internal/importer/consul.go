@@ -3,7 +3,6 @@ package importer
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"path"
@@ -41,7 +40,7 @@ func (c consul) list(prefix string) (map[string]string, error) {
 	return live, nil
 }
 
-func (c consul) txn(ops []op, batch string) error {
+func (c consul) txn(ops []op) error {
 	payload := []byte("[")
 	for i, o := range ops {
 		if i > 0 {
@@ -53,10 +52,10 @@ func (c consul) txn(ops []op, batch string) error {
 
 	resp, body, err := c.do(http.MethodPut, "/v1/txn", payload)
 	if err != nil {
-		return fmt.Errorf("%w in Batch %s", err, batch)
+		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return util.Errorf(util.ErrorFailedConsulTxn, "TransactionError: %s in Batch %s", body, batch)
+		return util.Errorf(util.ErrorFailedConsulTxn, "TransactionError: %s", body)
 	}
 	return nil
 }

@@ -101,11 +101,39 @@ func TestDeletes(t *testing.T) {
 }
 
 func TestEmptiedFileDeletesKey(t *testing.T) {
-	e := setup(t, map[string]string{"a.txt": "1", "b.txt": "2"})
-	assertCode(t, e.gonsul(), 0)
-	e.repo.commit(map[string]string{"a.txt": ""})
-	assertCode(t, e.gonsul("--allow-deletes=true"), 0)
-	assertKV(t, e.kv(), map[string]string{"b": "2"})
+	for file, emptied := range map[string]string{"a.txt": "", "a.json": "\n", "a.yaml": "  \n"} {
+		t.Run(file, func(t *testing.T) {
+			e := setup(t, map[string]string{file: `{"k": "v"}`, "b.txt": "2"})
+			assertCode(t, e.gonsul("--input-ext=txt,json,yaml"), 0)
+			e.repo.commit(map[string]string{file: emptied})
+			assertCode(t, e.gonsul("--input-ext=txt,json,yaml", "--allow-deletes=true"), 0)
+			assertKV(t, e.kv(), map[string]string{"b": "2"})
+		})
+	}
+}
+
+func TestBasePathSlashes(t *testing.T) {
+	e := setup(t, map[string]string{"a.txt": "1"})
+	assertCode(t, e.gonsul("--consul-base-path=/"+e.prefix+"/"), 0)
+	assertKV(t, e.kv(), map[string]string{"a": "1"})
+	r := e.gonsul("--consul-base-path=/"+e.prefix+"/", "--allow-deletes=true")
+	assertCode(t, r, 0)
+	assertContains(t, r.out, "No operations to process, all synced")
+}
+
+func TestValues(t *testing.T) {
+	e := setup(t, map[string]string{
+		"n.json":    `{"big": 1000000, "small": 0.000001, "empty": ""}`,
+		"list.json": `[1, 2]`,
+		"y.yml":     "ports: {80: http}\n",
+	})
+	assertCode(t, e.gonsul("--expand-json", "--expand-yaml", "--input-ext=json,yml"), 0)
+	assertKV(t, e.kv(), map[string]string{
+		"n/big":      "1000000",
+		"n/small":    "0.000001",
+		"list":       "[1 2]",
+		"y/ports/80": "http",
+	})
 }
 
 func TestDryRunWritesNothing(t *testing.T) {
@@ -122,6 +150,27 @@ func TestSecrets(t *testing.T) {
 	writeFiles(t, dir, map[string]string{"secrets.json": `{"PASS": "s3cret"}`})
 	assertCode(t, e.gonsul("--secrets-file="+filepath.Join(dir, "secrets.json")), 0)
 	assertKV(t, e.kv(), map[string]string{"db": "pass=s3cret"})
+}
+
+// A relative --secrets-file lives in the repo: it's read after cloning and never synced.
+func TestSecretsFileInRepo(t *testing.T) {
+	e := setup(t, map[string]string{"db.txt": "pass={{{PASS}}}", "secrets.json": `{"PASS": "s&cret"}`})
+	assertCode(t, e.gonsul("--secrets-file=secrets.json"), 0)
+	assertKV(t, e.kv(), map[string]string{"db": "pass=s&cret"})
+}
+
+func TestMissingSecretFails(t *testing.T) {
+	e := setup(t, map[string]string{"db.txt": "pass={{{NOPE}}}"})
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"secrets.json": `{"PASS": "s3cret"}`})
+	assertCode(t, e.gonsul("--secrets-file="+filepath.Join(dir, "secrets.json")), 70)
+	assertKV(t, e.kv(), map[string]string{})
+}
+
+func TestRemoteName(t *testing.T) {
+	e := setup(t, map[string]string{"a.txt": "1"})
+	assertCode(t, e.gonsul("--repo-remote-name=upstream"), 0)
+	assertKV(t, e.kv(), map[string]string{"a": "1"})
 }
 
 func TestLocalDirWithoutClone(t *testing.T) {
@@ -168,6 +217,8 @@ func TestBadParams(t *testing.T) {
 		"bad log level":     e.args("--log-level=LOUD"),
 		"missing secrets":   e.args("--secrets-file=/nonexistent/secrets.json"),
 		"cert without key":  e.args("--consul-cert-file=/nonexistent/cert.pem"),
+		"unknown flag":      e.args("--no-such-flag"),
+		"malformed value":   e.args("--poll-interval=5s"),
 	} {
 		t.Run(name, func(t *testing.T) { assertCode(t, run(t, args...), 20) })
 	}
@@ -177,6 +228,10 @@ func TestConsulUnreachable(t *testing.T) {
 	e := setup(t, map[string]string{"a.txt": "1"})
 	r := run(t, "--repo-url="+e.repo.url(), "--repo-root="+e.root, "--consul-url=http://127.0.0.1:1")
 	assertCode(t, r, 30)
+}
+
+func TestHelp(t *testing.T) {
+	assertCode(t, run(t, "-h"), 0)
 }
 
 func TestVersion(t *testing.T) {

@@ -29,6 +29,7 @@ func syncRepo(cfg config.Config, log *util.Logger) error {
 		log.PrintDebug("REPO: cloning into " + cfg.RepoRootDir)
 		repo, err = git.PlainClone(cfg.RepoRootDir, false, &git.CloneOptions{
 			URL:               cfg.RepoURL,
+			RemoteName:        cfg.RepoRemoteName,
 			RecurseSubmodules: git.DefaultSubmoduleRecursionDepth,
 			Auth:              auth,
 		})
@@ -37,11 +38,11 @@ func syncRepo(cfg config.Config, log *util.Logger) error {
 		return repoError("%w", err)
 	}
 
-	remotes, err := repo.Remotes()
+	remote, err := repo.Remote(cfg.RepoRemoteName)
 	if err != nil {
-		return repoError("%w", err)
+		return repoError("remote %s: %w", cfg.RepoRemoteName, err)
 	}
-	if !slices.ContainsFunc(remotes, func(r *git.Remote) bool { return slices.Contains(r.Config().URLs, cfg.RepoURL) }) {
+	if !slices.Contains(remote.Config().URLs, cfg.RepoURL) {
 		return repoError("remote url is not equal to provided: %s", cfg.RepoURL)
 	}
 

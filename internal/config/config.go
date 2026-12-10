@@ -3,11 +3,9 @@ package config
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/miniclip/gonsul/internal/util"
@@ -19,6 +17,13 @@ const (
 	StrategyOnce = "ONCE"
 	StrategyPoll = "POLL"
 	StrategyHook = "HOOK"
+)
+
+// --allow-deletes values
+const (
+	DeletesAllow  = "true"
+	DeletesRefuse = "false"
+	DeletesSkip   = "skip"
 )
 
 type Config struct {
@@ -37,8 +42,8 @@ type Config struct {
 	TLS             *tls.Config
 	ExpandJSON      bool
 	ExpandYAML      bool
-	Secrets         map[string]string // nil without --secrets-file
-	AllowDeletes    string            // true, false or skip
+	SecretsFile     string
+	AllowDeletes    string // DeletesAllow, DeletesRefuse or DeletesSkip
 	PollInterval    int
 	ValidExtensions []string // without dots
 	KeepFileExt     bool
@@ -54,10 +59,10 @@ func (c Config) DryRun() bool { return c.Strategy == StrategyDry }
 // Load reads flags from args, GONSUL_* env vars and --config, in that order of precedence.
 func Load(args []string) (Config, error) {
 	var c Config
-	var logLevel, extensions, secretsFile, caFile, certFile, keyFile string
+	var logLevel, extensions, caFile, certFile, keyFile string
 	var skipVerify bool
 
-	fs := flag.NewFlagSetWithEnvPrefix(os.Args[0], "GONSUL", flag.ExitOnError)
+	fs := flag.NewFlagSetWithEnvPrefix(os.Args[0], "GONSUL", flag.ContinueOnError)
 	fs.String(flag.DefaultConfigFlagname, "", "The path to a configuration file")
 	fs.StringVar(&logLevel, "log-level", util.LogErr, fmt.Sprintf("The desired log level (%s, %s, %s)", util.LogErr, util.LogInfo, util.LogDebug))
 	fs.StringVar(&c.Strategy, "strategy", StrategyOnce, fmt.Sprintf("The Gonsul operation mode (%s, %s, %s, %s)", StrategyDry, StrategyOnce, StrategyPoll, StrategyHook))
@@ -77,14 +82,18 @@ func Load(args []string) (Config, error) {
 	fs.BoolVar(&skipVerify, "skip-tls-certificate-validation", false, "Skip verifying Consul's TLS certificate. Insecure, for testing only (Default false)")
 	fs.BoolVar(&c.ExpandJSON, "expand-json", false, "Expand and parse JSON files as full paths? (Default false)")
 	fs.BoolVar(&c.ExpandYAML, "expand-yaml", false, "Expand and parse YAML files as full paths? (Default false)")
-	fs.StringVar(&secretsFile, "secrets-file", "", "A key value json file with placeholders->secrets mapping, in order to do on the fly replace")
+	fs.StringVar(&c.SecretsFile, "secrets-file", "", "A key value json file with placeholders->secrets mapping, in order to do on the fly replace")
 	fs.StringVar(&c.AllowDeletes, "allow-deletes", "false", "false, nothing will be done and a report on conflicting deletes will be shown; true: deletes reported conflitcs and proceeds; skip: reportes conflitcs, does not performe any deletes and proceeds syncing remaining files.) (Default false)")
 	fs.IntVar(&c.PollInterval, "poll-interval", 60, "The number of seconds for the repository polling interval")
 	fs.StringVar(&extensions, "input-ext", "json,txt,ini", "A comma separated list of file extensions valid as input")
 	fs.BoolVar(&c.KeepFileExt, "keep-ext", false, "Do we want to keep file name extensions ? (If not set to true defaults by ommiting the file name extension.) (Default false)")
 	fs.IntVar(&c.Timeout, "timeout", 5, "The number of seconds for the client to wait for a response from Consul")
 	fs.BoolVar(&c.ShowVersion, "v", false, "Will show the Gonsul version")
-	_ = fs.Parse(args) // ExitOnError
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		os.Exit(0)
+	} else if err != nil {
+		return c, err
+	}
 
 	if c.ShowVersion {
 		return c, nil
@@ -111,7 +120,7 @@ func Load(args []string) (Config, error) {
 
 	c.AllowDeletes = strings.ToLower(c.AllowDeletes)
 	switch c.AllowDeletes {
-	case "true", "false", "skip":
+	case DeletesAllow, DeletesRefuse, DeletesSkip:
 	default:
 		return c, errors.New("AllowDelete method is invalid, please define one of the following valid options as argument: true, false, skip")
 	}
@@ -126,35 +135,7 @@ func Load(args []string) (Config, error) {
 		return c, err
 	}
 
-	if secretsFile != "" {
-		if c.Secrets, err = loadSecrets(secretsFile, c.RepoRootDir); err != nil {
-			return c, err
-		}
-	}
-
 	return c, nil
-}
-
-// loadSecrets reads a JSON object of placeholder -> secret.
-func loadSecrets(secretsFile string, repoRootDir string) (map[string]string, error) {
-	file := secretsFile
-	if _, err := os.Stat(file); os.IsNotExist(err) {
-		file = filepath.Join(repoRootDir, secretsFile)
-		if _, err := os.Stat(file); os.IsNotExist(err) {
-			return nil, fmt.Errorf("the provided secrets file (%s) cannot be found", secretsFile)
-		}
-	}
-
-	content, err := os.ReadFile(file)
-	if err != nil {
-		return nil, fmt.Errorf("could not open file (%s). Error message: %s", secretsFile, err)
-	}
-
-	secrets := map[string]string{}
-	if err := json.Unmarshal(content, &secrets); err != nil {
-		return nil, fmt.Errorf("could not parse keys JSON file (%s). Error message: %s", secretsFile, err)
-	}
-	return secrets, nil
 }
 
 func buildTLSConfig(skipVerify bool, caFile, certFile, keyFile string) (*tls.Config, error) {

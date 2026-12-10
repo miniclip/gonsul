@@ -15,7 +15,7 @@ LDFLAGS_APP=-ldflags "-X main.version=${VERSION} -X main.buildDate=${BUILD_DATE}
 # Builds the application
 build:
 	@echo "=== Building SRV ==="
-	go build ${LDFLAGS_APP} -a -installsuffix cgo -o ${APP_BINARY} ${APP}
+	go build ${LDFLAGS_APP} -o ${APP_BINARY} ${APP}
 	@echo "=== Done ==="
 
 # Validates the correct format of the code

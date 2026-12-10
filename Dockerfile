@@ -1,9 +1,10 @@
 ARG GONSUL=/go/src/github.com/miniclip/gonsul
 
 FROM golang:1.27-alpine AS build
+ENV CGO_ENABLED=0
 ARG GONSUL
 
-RUN apk --no-cache add build-base git
+RUN apk --no-cache add git make
 RUN mkdir -p $GONSUL
 WORKDIR $GONSUL
 COPY . .

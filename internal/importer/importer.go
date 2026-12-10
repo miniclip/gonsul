@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ type Importer struct {
 	cfg     config.Config
 	log     *util.Logger
 	consul  consul
+	prefix  string // --consul-base-path without leading or trailing slashes
 	writing sync.Locker
 }
 
@@ -50,18 +52,23 @@ func New(cfg config.Config, log *util.Logger, writing sync.Locker) *Importer {
 			acl:    cfg.ConsulACL,
 			client: &http.Client{Transport: transport, Timeout: time.Duration(cfg.Timeout) * time.Second},
 		},
+		prefix:  strings.Trim(cfg.ConsulBasePath, "/"),
 		writing: writing,
 	}
 }
 
-// Sync makes Consul's KV under the base path match desired.
+// Sync makes Consul's KV under the base path match desired, whose keys are relative to it.
 func (im *Importer) Sync(desired map[string]string) error {
-	live, err := im.consul.list(im.cfg.ConsulBasePath)
+	live, err := im.consul.list(im.prefix)
 	if err != nil {
 		return err
 	}
 
-	ops := plan(live, desired, im.cfg.AllowDeletes != "skip")
+	want := make(map[string]string, len(desired))
+	for k, v := range desired {
+		want[path.Join(im.prefix, k)] = v
+	}
+	ops := plan(live, want, im.cfg.AllowDeletes != config.DeletesSkip)
 	txns := batches(ops)
 	fmt.Println()
 	if len(ops) == 0 {
@@ -73,19 +80,18 @@ func (im *Importer) Sync(desired map[string]string) error {
 	if im.cfg.DryRun() {
 		return nil
 	}
-	if deletes := keys(ops, opDelete); len(deletes) > 0 && im.cfg.AllowDeletes == "false" {
+	if deletes := keys(ops, opDelete); len(deletes) > 0 && im.cfg.AllowDeletes != config.DeletesAllow {
 		return &util.Error{Code: util.ErrorDeleteNotAllowed, Err: &util.DeletesRefused{Paths: deletes}}
 	}
 
 	im.writing.Lock()
 	defer im.writing.Unlock()
 	for i, txn := range txns {
-		batch := strconv.Itoa(i + 1)
-		if err := im.consul.txn(txn, batch); err != nil {
-			return err
+		if err := im.consul.txn(txn); err != nil {
+			return fmt.Errorf("%w in Batch %d", err, i+1)
 		}
 		for _, o := range txn {
-			im.log.PrintInfo("Operation: " + o.verb() + " Path: " + o.key + " Batch: " + batch)
+			im.log.PrintInfo(fmt.Sprintf("Operation: %s Path: %s Batch: %d", o.verb(), o.key, i+1))
 		}
 	}
 
@@ -108,13 +114,9 @@ func (o op) verb() string {
 }
 
 // plan lists the writes that turn live into desired, deletes last.
-// An empty desired value is no key at all: an emptied file deletes its key.
 func plan(live, desired map[string]string, deletes bool) []op {
 	var ops []op
 	for _, key := range slices.Sorted(maps.Keys(desired)) {
-		if desired[key] == "" {
-			continue
-		}
 		value := base64.StdEncoding.EncodeToString([]byte(desired[key]))
 		switch liveValue, ok := live[key]; {
 		case !ok:
@@ -125,7 +127,7 @@ func plan(live, desired map[string]string, deletes bool) []op {
 	}
 	if deletes {
 		for _, key := range slices.Sorted(maps.Keys(live)) {
-			if desired[key] == "" {
+			if _, ok := desired[key]; !ok {
 				ops = append(ops, op{kind: opDelete, key: key})
 			}
 		}
