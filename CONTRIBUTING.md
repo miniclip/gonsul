@@ -71,6 +71,16 @@ We do expect all pull requests submitted to come with tests before
 they are merged. If you cannot figure out how to write your tests properly, ask
 in the pull request for guidance.
 
+### Running the tests
+
+- `make test` checks formatting, runs `go vet` and the unit tests (with the race detector). It
+  needs nothing but Go and git.
+- `make e2e` runs the `gonsul` binary against a real Consul. Start one with `make env` (Docker),
+  or point `GONSUL_E2E_CONSUL` at another agent. HOOK tests use port 8000; if `127.0.0.1:8000` is
+  taken, set `GONSUL_E2E_HOOK`, e.g. `GONSUL_E2E_HOOK='[::1]:8000'`.
+
+CI runs both on every pull request, and publishes the Docker image only when they pass.
+
 ### Code Style
 
 - Do not introduce trailing whitespace
