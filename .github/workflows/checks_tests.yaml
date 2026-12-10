@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - 'master'
+    tags:
+      - 'v*'
   pull_request:
     branches:
       - 'master'
@@ -29,6 +31,47 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: go.mod # the oldest Go we support
       - name: Tests
         run: make test
+  e2e:
+    runs-on: 'ubuntu-latest'
+    services:
+      consul:
+        image: 'hashicorp/consul:2.1'
+        ports:
+          - '8500:8500'
+    steps:
+      - name: Checkout repo
+        uses: 'actions/checkout@v7'
+      - name: Install Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable # what the Docker image is built with
+      - name: E2E tests
+        run: make e2e
+  # Publishes master as latest and vX.Y.Z tags, only once everything above passes.
+  image:
+    needs: [checks, tests, e2e]
+    if: github.event_name == 'push'
+    runs-on: 'ubuntu-latest'
+    steps:
+      - uses: 'actions/checkout@v7'
+      - id: meta
+        uses: 'docker/metadata-action@v6'
+        with:
+          images: 'minicliposs/gonsul'
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=tag
+      - uses: 'docker/login-action@v4'
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - uses: 'docker/build-push-action@v7'
+        with:
+          # Path context keeps .git, which the Makefile needs for the version
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

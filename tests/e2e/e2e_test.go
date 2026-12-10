@@ -38,6 +38,10 @@ func envOr(key, def string) string {
 }
 
 func TestMain(m *testing.M) {
+	if err := waitForLeader(30 * time.Second); err != nil {
+		fmt.Println("Consul at", consul, "is not ready:", err)
+		os.Exit(1)
+	}
 	dir, err := os.MkdirTemp("", "gonsul-e2e")
 	if err != nil {
 		panic(err)
@@ -50,6 +54,23 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
+}
+
+// waitForLeader waits for a freshly started agent, e.g. a CI service container.
+func waitForLeader(timeout time.Duration) error {
+	var err error
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		var resp *http.Response
+		if resp, err = http.Get(consul + "/v1/status/leader"); err == nil {
+			leader, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if strings.Contains(string(leader), ":") {
+				return nil
+			}
+			err = fmt.Errorf("no leader yet (%s)", leader)
+		}
+	}
+	return err
 }
 
 // --- git repo fixture ---
