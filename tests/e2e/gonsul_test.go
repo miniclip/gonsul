@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -248,6 +249,12 @@ func TestHook(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(body, "Error: 10") {
 		t.Errorf("refused deletes: %d %q", resp.StatusCode, body)
 	}
+	if got := resp.Header.Get("X-Gonsul-Error"); got != "10" {
+		t.Errorf("X-Gonsul-Error = %q, want 10", got)
+	}
+	if got := resp.Header.Get("X-Gonsul-Delete-Paths"); got != e.prefix+"/b" {
+		t.Errorf("X-Gonsul-Delete-Paths = %q, want %s/b", got, e.prefix)
+	}
 	assertKV(t, e.kv(), map[string]string{"a": "1", "b": "2"})
 
 	if code := p.stop(t); code != 0 {
@@ -293,4 +300,44 @@ func TestEnvAndConfigFile(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	assertKV(t, e.kv(), map[string]string{"a": "1", "b/k": "v"})
+}
+
+// README: in POLL mode refused deletes are logged and polling carries on.
+func TestPollKeepsGoingOnRefusedDeletes(t *testing.T) {
+	e := setup(t, map[string]string{"a.txt": "1", "b.txt": "2"})
+	assertCode(t, e.gonsul(), 0)
+	e.repo.remove("b.txt")
+	e.repo.commit(map[string]string{"a.txt": "changed"})
+
+	p := e.start("--strategy=POLL", "--poll-interval=1")
+	waitFor(t, "refused deletes to be logged twice", func() bool {
+		return strings.Count(p.output(), "Would delete: "+e.prefix+"/b") >= 2
+	})
+	assertKV(t, e.kv(), map[string]string{"a": "1", "b": "2"})
+	if code := p.stop(t); code != 0 {
+		t.Errorf("exit code %d after SIGINT\n%s", code, p.output())
+	}
+}
+
+// Reading nothing must not turn into deleting everything.
+func TestUnreadableRepoFailsInsteadOfDeleting(t *testing.T) {
+	t.Run("missing base path", func(t *testing.T) {
+		e := setup(t, map[string]string{"a.txt": "1"})
+		assertCode(t, e.gonsul(), 0)
+		assertCode(t, e.gonsul("--allow-deletes=true", "--repo-base-path=missing"), 60)
+		assertKV(t, e.kv(), map[string]string{"a": "1"})
+	})
+
+	t.Run("unreadable file", func(t *testing.T) {
+		e := setup(t, nil)
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"a.txt": "1", "b.txt": "2"})
+		args := []string{"--repo-root=" + dir, "--consul-url=" + consul, "--consul-base-path=" + e.prefix, "--allow-deletes=true"}
+		assertCode(t, run(t, args...), 0)
+		if err := os.Chmod(filepath.Join(dir, "b.txt"), 0); err != nil {
+			t.Fatal(err)
+		}
+		assertCode(t, run(t, args...), 60)
+		assertKV(t, e.kv(), map[string]string{"a": "1", "b": "2"})
+	})
 }

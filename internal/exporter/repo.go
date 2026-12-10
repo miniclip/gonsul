@@ -1,120 +1,71 @@
 package exporter
 
 import (
-	"github.com/miniclip/gonsul/internal/util"
+	"errors"
+	"slices"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
-
-	"errors"
-	"fmt"
+	"github.com/miniclip/gonsul/internal/config"
+	"github.com/miniclip/gonsul/internal/util"
 )
 
-// downloadRepo ...
-func (e *exporter) downloadRepo() {
-	// Get some variables
-	var (
-		fileSystemPath = e.config.GetRepoRootDir()
-		url            = e.config.GetRepoURL()
-		sshUser        = e.config.GetRepoSSHUser()
-		sshKey         = e.config.GetRepoSSHKey()
-		auth           ssh.AuthMethod
-	)
-
-	// Check if SSH Key path was given
-	if sshUser != "" && sshKey != "" {
-		auth, _ = ssh.NewPublicKeysFromFile(sshUser, sshKey, "")
-	}
-
-	// Clone given repository
-	repo, err := git.PlainClone(fileSystemPath, false, &git.CloneOptions{
-		URL:               url,
-		RecurseSubmodules: git.DefaultSubmoduleRecursionDepth,
-		Auth:              auth,
-	})
-
-	if err != nil {
-		e.logger.PrintDebug(fmt.Sprintf("REPO: failed clone (%s), trying to open directory", err.Error()))
-
-		// Cloning failed, most probably due to directory already cloned, moving to Open Dir
-		repo, err = git.PlainOpen(e.config.GetRepoRootDir())
-
+// syncRepo leaves cfg.RepoRootDir checked out at the remote's latest cfg.RepoBranch,
+// cloning on the first run.
+func syncRepo(cfg config.Config, log *util.Logger) error {
+	var auth transport.AuthMethod
+	if cfg.RepoSSHUser != "" && cfg.RepoSSHKey != "" {
+		keys, err := ssh.NewPublicKeysFromFile(cfg.RepoSSHUser, cfg.RepoSSHKey, "")
 		if err != nil {
-			util.ExitError(
-				errors.New("REPO: failed clone and directory is not a git repo, try cleaning dir"),
-				util.ErrorFailedCloning,
-				e.logger,
-			)
+			return repoError("loading SSH key: %w", err)
 		}
-
-		e.logger.PrintDebug(fmt.Sprintf("REPO: git directory opened: %s", e.config.GetRepoRootDir()))
+		auth = keys
 	}
 
-	// We're still here, let's try to checkout required branch
-	e.tryCheckout(repo, &auth)
-}
-
-// tryCheckout ...
-func (e *exporter) tryCheckout(repo *git.Repository, auth *ssh.AuthMethod) {
-	// Initiate our worktree
-	workTree, err := repo.Worktree()
-	e.checkRepoError(err)
-
-	// Get remotes, to check if current GIT is ours
-	remotes, err := repo.Remotes()
-	e.checkRepoError(err)
-
-	// Check if remote is valid (the same as ours
-	if !e.checkIfRemoteValid(remotes) {
-		util.ExitError(
-			errors.New(fmt.Sprintf("REPO: remote url is not equal to provided: %s", e.config.GetRepoURL())),
-			util.ErrorFailedCloning,
-			e.logger,
-		)
+	repo, err := git.PlainOpen(cfg.RepoRootDir)
+	if errors.Is(err, git.ErrRepositoryNotExists) {
+		log.PrintDebug("REPO: cloning into " + cfg.RepoRootDir)
+		repo, err = git.PlainClone(cfg.RepoRootDir, false, &git.CloneOptions{
+			URL:               cfg.RepoURL,
+			RecurseSubmodules: git.DefaultSubmoduleRecursionDepth,
+			Auth:              auth,
+		})
 	}
-
-	e.logger.PrintDebug(fmt.Sprintf("REPO: pulling changes: %s", e.config.GetRepoBranch()))
-	// We shall ignore error here, as Pull return messages such as "non-fast-forward update" as an error
-	err = workTree.Pull(&git.PullOptions{
-		RemoteName: e.config.GetRepoRemoteName(),
-		Auth:       *auth,
-	})
-	// TODO: Even though the comment just above is true, we should handle this cases in a better way
 	if err != nil {
-		e.logger.PrintDebug(fmt.Sprintf("REPO: pull complete: %s", err.Error()))
-	} else {
-		e.logger.PrintDebug("REPO: pull complete")
+		return repoError("%w", err)
 	}
 
-	e.logger.PrintDebug(fmt.Sprintf("REPO: checking out: %s", e.config.GetRepoBranch()))
+	remotes, err := repo.Remotes()
+	if err != nil {
+		return repoError("%w", err)
+	}
+	if !slices.ContainsFunc(remotes, func(r *git.Remote) bool { return slices.Contains(r.Config().URLs, cfg.RepoURL) }) {
+		return repoError("remote url is not equal to provided: %s", cfg.RepoURL)
+	}
+
+	log.PrintDebug("REPO: fetching " + cfg.RepoRemoteName)
+	err = repo.Fetch(&git.FetchOptions{RemoteName: cfg.RepoRemoteName, Auth: auth, Force: true})
+	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+		return repoError("fetching: %w", err)
+	}
+
+	log.PrintDebug("REPO: checking out: " + cfg.RepoBranch)
+	workTree, err := repo.Worktree()
+	if err != nil {
+		return repoError("%w", err)
+	}
 	err = workTree.Checkout(&git.CheckoutOptions{
-		Branch: plumbing.ReferenceName(fmt.Sprintf("refs/remotes/%s/%s", e.config.GetRepoRemoteName(), e.config.GetRepoBranch())),
-		Create: false,
+		Branch: plumbing.NewRemoteReferenceName(cfg.RepoRemoteName, cfg.RepoBranch),
 		Force:  true,
 	})
-	e.checkRepoError(err)
-}
-
-// checkIfRemoteValid ...
-func (e *exporter) checkIfRemoteValid(remotes []*git.Remote) bool {
-	// Iterate over remotes
-	for _, remote := range remotes {
-		// Iterate over URLs
-		for _, url := range remote.Config().URLs {
-			// Compare current url with ours
-			if url == e.config.GetRepoURL() {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-// checkRepoError ...
-func (e *exporter) checkRepoError(err error) {
 	if err != nil {
-		util.ExitError(errors.New("REPO: "+err.Error()), util.ErrorFailedCloning, e.logger)
+		return repoError("checking out %s: %w", cfg.RepoBranch, err)
 	}
+	return nil
+}
+
+func repoError(format string, args ...any) error {
+	return util.Errorf(util.ErrorFailedCloning, "REPO: "+format, args...)
 }

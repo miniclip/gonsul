@@ -1,329 +1,162 @@
 package config
 
 import (
-	"github.com/miniclip/gonsul/internal/util"
-
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/namsral/flag"
-	"io/ioutil"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/miniclip/gonsul/internal/util"
+	"github.com/namsral/flag"
 )
 
-const StrategyDry = "DRYRUN"
-const StrategyOnce = "ONCE"
-const StrategyPoll = "POLL"
-const StrategyHook = "HOOK"
+const (
+	StrategyDry  = "DRYRUN"
+	StrategyOnce = "ONCE"
+	StrategyPoll = "POLL"
+	StrategyHook = "HOOK"
+)
 
-type config struct {
-	shouldClone     bool
-	logLevel        int
-	strategy        string
-	repoUrl         string
-	repoSSHKey      string
-	repoSSHUser     string
-	repoBranch      string
-	repoRemoteName  string
-	repoBasePath    string
-	repoRootDir     string
-	consulURL       string
-	consulACL       string
-	consulBasePath  string
-	tlsConfig       *tls.Config
-	expandJSON      bool
-	expandYAML      bool
-	doSecrets       bool
-	secretsMap      map[string]string
-	allowDeletes    string
-	pollInterval    int
-	Working         chan bool
-	validExtensions []string
-	keepFileExt     bool
-	timeout         int
-	version         bool
+type Config struct {
+	LogLevel        int
+	Strategy        string
+	RepoURL         string
+	RepoSSHKey      string
+	RepoSSHUser     string
+	RepoBranch      string
+	RepoRemoteName  string
+	RepoBasePath    string
+	RepoRootDir     string
+	ConsulURL       string
+	ConsulACL       string
+	ConsulBasePath  string
+	TLS             *tls.Config
+	ExpandJSON      bool
+	ExpandYAML      bool
+	Secrets         map[string]string // nil without --secrets-file
+	AllowDeletes    string            // true, false or skip
+	PollInterval    int
+	ValidExtensions []string // without dots
+	KeepFileExt     bool
+	Timeout         int
+	ShowVersion     bool
 }
 
-// IConfig is our config interface, implemented by our config struct above. It allows
-// us to pass along an interface so we can mock and test any function that receives it
-type IConfig interface {
-	IsCloning() bool
-	GetLogLevel() int
-	GetStrategy() string
-	GetRepoURL() string
-	GetRepoSSHKey() string
-	GetRepoSSHUser() string
-	GetRepoBranch() string
-	GetRepoRemoteName() string
-	GetRepoBasePath() string
-	GetRepoRootDir() string
-	GetConsulURL() string
-	GetConsulACL() string
-	GetConsulBasePath() string
-	GetTLSConfig() *tls.Config
-	ShouldExpandJSON() bool
-	ShouldExpandYAML() bool
-	DoSecrets() bool
-	GetSecretsMap() map[string]string
-	AllowDeletes() string
-	GetPollInterval() int
-	WorkingChan() chan bool
-	GetValidExtensions() []string
-	KeepFileExt() bool
-	GetTimeout() int
-	IsShowVersion() bool
-}
+// Cloning is false when gonsul reads a directory someone else checked out.
+func (c Config) Cloning() bool { return c.RepoURL != "" }
 
-// NewConfig is our config struct constructor.
-func NewConfig() (IConfig, error) {
-	// Parse our flags
-	flags := parseFlags()
-	// Build our configuration
-	return buildConfig(flags)
-}
+func (c Config) DryRun() bool { return c.Strategy == StrategyDry }
 
-func buildConfig(flags ConfigFlags) (*config, error) {
-	// Set some local variable and some others defaulted
-	var secrets map[string]string
+// Load reads flags from args, GONSUL_* env vars and --config, in that order of precedence.
+func Load(args []string) (Config, error) {
+	var c Config
+	var logLevel, extensions, secretsFile, caFile, certFile, keyFile string
+	var skipVerify bool
+
+	fs := flag.NewFlagSetWithEnvPrefix(os.Args[0], "GONSUL", flag.ExitOnError)
+	fs.String(flag.DefaultConfigFlagname, "", "The path to a configuration file")
+	fs.StringVar(&logLevel, "log-level", util.LogErr, fmt.Sprintf("The desired log level (%s, %s, %s)", util.LogErr, util.LogInfo, util.LogDebug))
+	fs.StringVar(&c.Strategy, "strategy", StrategyOnce, fmt.Sprintf("The Gonsul operation mode (%s, %s, %s, %s)", StrategyDry, StrategyOnce, StrategyPoll, StrategyHook))
+	fs.StringVar(&c.RepoURL, "repo-url", "", "The repository URL (Full URL with scheme)")
+	fs.StringVar(&c.RepoSSHKey, "repo-ssh-key", "", "The SSH private key location (Full path)")
+	fs.StringVar(&c.RepoSSHUser, "repo-ssh-user", "git", "The SSH user name")
+	fs.StringVar(&c.RepoBranch, "repo-branch", "master", "Which branch should we look at")
+	fs.StringVar(&c.RepoRemoteName, "repo-remote-name", "origin", "The repository remote name")
+	fs.StringVar(&c.RepoBasePath, "repo-base-path", "/", "The base directory to look from inside the repo")
+	fs.StringVar(&c.RepoRootDir, "repo-root", "/tmp/gonsul/repo", "The path where the repo will be downloaded to")
+	fs.StringVar(&c.ConsulURL, "consul-url", "", "(REQUIRED) The Consul URL REST API endpoint (Full URL with scheme)")
+	fs.StringVar(&c.ConsulACL, "consul-acl", "", "The Consul ACL to use (Must have write on the KV following --consul-base path)")
+	fs.StringVar(&c.ConsulBasePath, "consul-base-path", "", "The base KV path will be prefixed to dir path")
+	fs.StringVar(&caFile, "consul-ca-file", "", "PEM CA certificate(s) to verify Consul with, instead of the system roots")
+	fs.StringVar(&certFile, "consul-cert-file", "", "PEM client certificate for mTLS with Consul (requires --consul-key-file)")
+	fs.StringVar(&keyFile, "consul-key-file", "", "PEM client private key for mTLS with Consul (requires --consul-cert-file)")
+	fs.BoolVar(&skipVerify, "skip-tls-certificate-validation", false, "Skip verifying Consul's TLS certificate. Insecure, for testing only (Default false)")
+	fs.BoolVar(&c.ExpandJSON, "expand-json", false, "Expand and parse JSON files as full paths? (Default false)")
+	fs.BoolVar(&c.ExpandYAML, "expand-yaml", false, "Expand and parse YAML files as full paths? (Default false)")
+	fs.StringVar(&secretsFile, "secrets-file", "", "A key value json file with placeholders->secrets mapping, in order to do on the fly replace")
+	fs.StringVar(&c.AllowDeletes, "allow-deletes", "false", "false, nothing will be done and a report on conflicting deletes will be shown; true: deletes reported conflitcs and proceeds; skip: reportes conflitcs, does not performe any deletes and proceeds syncing remaining files.) (Default false)")
+	fs.IntVar(&c.PollInterval, "poll-interval", 60, "The number of seconds for the repository polling interval")
+	fs.StringVar(&extensions, "input-ext", "json,txt,ini", "A comma separated list of file extensions valid as input")
+	fs.BoolVar(&c.KeepFileExt, "keep-ext", false, "Do we want to keep file name extensions ? (If not set to true defaults by ommiting the file name extension.) (Default false)")
+	fs.IntVar(&c.Timeout, "timeout", 5, "The number of seconds for the client to wait for a response from Consul")
+	fs.BoolVar(&c.ShowVersion, "v", false, "Will show the Gonsul version")
+	_ = fs.Parse(args) // ExitOnError
+
+	if c.ShowVersion {
+		return c, nil
+	}
+
+	if c.ConsulURL == "" || extensions == "" {
+		fs.PrintDefaults()
+		return c, errors.New("required flags not set")
+	}
+	if c.RepoRootDir == "" {
+		return c, errors.New("--repo-root must not be empty")
+	}
+
+	for _, ext := range strings.Split(extensions, ",") {
+		c.ValidExtensions = append(c.ValidExtensions, strings.Trim(ext, "."))
+	}
+
+	c.Strategy = strings.ToUpper(c.Strategy)
+	switch c.Strategy {
+	case StrategyDry, StrategyOnce, StrategyPoll, StrategyHook:
+	default:
+		return c, fmt.Errorf("strategy invalid, must be one of: %s, %s, %s, %s", StrategyDry, StrategyOnce, StrategyPoll, StrategyHook)
+	}
+
+	c.AllowDeletes = strings.ToLower(c.AllowDeletes)
+	switch c.AllowDeletes {
+	case "true", "false", "skip":
+	default:
+		return c, errors.New("AllowDelete method is invalid, please define one of the following valid options as argument: true, false, skip")
+	}
+
+	c.LogLevel = util.LogLevels[strings.ToUpper(logLevel)]
+	if c.LogLevel == 0 {
+		return c, fmt.Errorf("log level invalid, must be one of: %s, %s, %s", util.LogErr, util.LogInfo, util.LogDebug)
+	}
+
 	var err error
-	var clone = true
-	var doSecrets = false
-
-	// If we were passed a -v (version) flag, nothing else matters
-	if *flags.Version {
-		return &config{
-			version: true,
-		}, nil
+	if c.TLS, err = buildTLSConfig(skipVerify, caFile, certFile, keyFile); err != nil {
+		return c, err
 	}
 
-	// Make sure we have the mandatory flags set
-	if *flags.ConsulURL == "" || *flags.ValidExtensions == "" {
-		flag.PrintDefaults()
-		return nil, errors.New("required flags not set")
-	}
-
-	// Set our valid extensions
-	extensions, err := setValidExtensions(*flags.ValidExtensions)
-	if err != nil {
-		return nil, err
-	}
-
-	// Make sure strategy is properly given
-	strategy := strings.ToUpper(*flags.Strategy)
-	if strategy != StrategyDry && strategy != StrategyOnce && strategy != StrategyPoll && strategy != StrategyHook {
-		return nil, errors.New(fmt.Sprintf("strategy invalid, must be one of: %s, %s, %s, %s", StrategyDry, StrategyOnce, StrategyPoll, StrategyHook))
-	}
-
-	// Make sure delete method is properly given
-	allowDeletes := strings.ToLower(*flags.AllowDeletes)
-	if allowDeletes != "true" && allowDeletes != "false" && allowDeletes != "skip" {
-		return nil, errors.New(fmt.Sprintf("AllowDelete method is invalid, please define one of the following valid options as argument: true, false, skip"))
-	}
-
-	// Shall we use a local copy of the repository instead of cloning ourselves
-	// This should be useful if we use Gonsul on a CI stack (such as Bamboo)
-	// And the repo is checked out already, alleviating Gonsul work
-	if *flags.RepoURL == "" && *flags.RepoRootDir != "" {
-		clone = false
-	}
-
-	// Make sure log level is properly set
-	errorLevel := util.ErrorLevels[strings.ToUpper(*flags.LogLevel)]
-	if errorLevel < util.LogLevelErr {
-		return nil, errors.New(fmt.Sprintf("log level invalid, must be one of: %s, %s, %s", util.LogErr, util.LogInfo, util.LogDebug))
-	}
-
-	tlsConfig, err := buildTLSConfig(*flags.SkipTLSVerify, *flags.ConsulCAFile, *flags.ConsulCertFile, *flags.ConsulKeyFile)
-	if err != nil {
-		return nil, err
-	}
-
-	// Should we build a secrets map for on-the-fly mustache replacement
-	if *flags.SecretsFile != "" {
-		secrets, err = buildSecretsMap(*flags.SecretsFile, *flags.RepoRootDir)
-		if err != nil {
-			return nil, err
+	if secretsFile != "" {
+		if c.Secrets, err = loadSecrets(secretsFile, c.RepoRootDir); err != nil {
+			return c, err
 		}
-		doSecrets = true
 	}
 
-	return &config{
-		shouldClone:     clone,
-		logLevel:        errorLevel,
-		strategy:        strategy,
-		repoUrl:         *flags.RepoURL,
-		repoSSHKey:      *flags.RepoSSHKey,
-		repoSSHUser:     *flags.RepoSSHUser,
-		repoBranch:      *flags.RepoBranch,
-		repoRemoteName:  *flags.RepoRemoteName,
-		repoBasePath:    *flags.RepoBasePath,
-		repoRootDir:     *flags.RepoRootDir,
-		consulURL:       *flags.ConsulURL,
-		consulACL:       *flags.ConsulACL,
-		consulBasePath:  *flags.ConsulBasePath,
-		tlsConfig:       tlsConfig,
-		expandJSON:      *flags.ExpandJSON,
-		expandYAML:      *flags.ExpandYAML,
-		doSecrets:       doSecrets,
-		secretsMap:      secrets,
-		allowDeletes:    *flags.AllowDeletes,
-		pollInterval:    *flags.PollInterval,
-		Working:         make(chan bool, 1),
-		validExtensions: extensions,
-		keepFileExt:     *flags.KeepFileExt,
-		timeout:         *flags.Timeout,
-		version:         *flags.Version,
-	}, nil
+	return c, nil
 }
 
-func (config *config) IsCloning() bool {
-	return config.shouldClone
-}
-
-func (config *config) GetLogLevel() int {
-	return config.logLevel
-}
-
-func (config *config) GetStrategy() string {
-	return config.strategy
-}
-
-func (config *config) GetRepoURL() string {
-	return config.repoUrl
-}
-
-func (config *config) GetRepoSSHKey() string {
-	return config.repoSSHKey
-}
-
-func (config *config) GetRepoSSHUser() string {
-	return config.repoSSHUser
-}
-
-func (config *config) GetRepoBranch() string {
-	return config.repoBranch
-}
-
-func (config *config) GetRepoRemoteName() string {
-	return config.repoRemoteName
-}
-
-func (config *config) GetRepoBasePath() string {
-	return config.repoBasePath
-}
-
-func (config *config) GetRepoRootDir() string {
-	return config.repoRootDir
-}
-
-func (config *config) GetConsulURL() string {
-	return config.consulURL
-}
-
-func (config *config) GetConsulACL() string {
-	return config.consulACL
-}
-
-func (config *config) GetConsulBasePath() string {
-	return config.consulBasePath
-}
-
-func (config *config) GetTLSConfig() *tls.Config {
-	return config.tlsConfig
-}
-
-func (config *config) ShouldExpandJSON() bool {
-	return config.expandJSON
-}
-
-func (config *config) ShouldExpandYAML() bool {
-	return config.expandYAML
-}
-
-func (config *config) DoSecrets() bool {
-	return config.doSecrets
-}
-
-func (config *config) GetSecretsMap() map[string]string {
-	return config.secretsMap
-}
-
-func (config *config) AllowDeletes() string {
-	return strings.ToLower(config.allowDeletes)
-}
-
-func (config *config) GetPollInterval() int {
-	return config.pollInterval
-}
-
-func (config *config) WorkingChan() chan bool {
-	return config.Working
-}
-
-func (config *config) GetValidExtensions() []string {
-	return config.validExtensions
-}
-
-func (config *config) KeepFileExt() bool {
-	return config.keepFileExt
-}
-
-func (config *config) GetTimeout() int {
-	return config.timeout
-}
-
-func (config *config) IsShowVersion() bool {
-	return config.version
-}
-
-func buildSecretsMap(secretsFile string, repoRootPath string) (map[string]string, error) {
-	var file = secretsFile
+// loadSecrets reads a JSON object of placeholder -> secret.
+func loadSecrets(secretsFile string, repoRootDir string) (map[string]string, error) {
+	file := secretsFile
 	if _, err := os.Stat(file); os.IsNotExist(err) {
-		// The file path as is is not a valid file, let's try concatenate it with base path
-		file = repoRootPath + "/" + secretsFile
+		file = filepath.Join(repoRootDir, secretsFile)
 		if _, err := os.Stat(file); os.IsNotExist(err) {
-			// Provided file nowhere to be seen
-			return nil, errors.New(fmt.Sprintf("the provided secrets file (%s) cannot be found", secretsFile))
+			return nil, fmt.Errorf("the provided secrets file (%s) cannot be found", secretsFile)
 		}
 	}
 
-	// we're still here, we got a file, open it, try to parse JSON and return our map
-	content, err := ioutil.ReadFile(file) // just pass the file name
+	content, err := os.ReadFile(file)
 	if err != nil {
-		return nil, errors.New(fmt.Sprintf("could not open file (%s). Error message: %s", secretsFile, err.Error()))
+		return nil, fmt.Errorf("could not open file (%s). Error message: %s", secretsFile, err)
 	}
 
-	var secretsMap map[string]string
-
-	// Decode data into "generic"
-	err = json.Unmarshal([]byte(content), &secretsMap)
-	if err != nil {
-		return nil, errors.New(fmt.Sprintf("could not parse keys JSON file (%s). Error message: %s", secretsFile, err.Error()))
+	secrets := map[string]string{}
+	if err := json.Unmarshal(content, &secrets); err != nil {
+		return nil, fmt.Errorf("could not parse keys JSON file (%s). Error message: %s", secretsFile, err)
 	}
-
-	return secretsMap, nil
+	return secrets, nil
 }
 
-func setValidExtensions(validExtensions string) ([]string, error) {
-	var extensionsArr []string
-
-	// Try to explode the string
-	extensions := strings.Split(validExtensions, ",")
-	if len(extensions) < 1 {
-		return nil, errors.New(fmt.Sprintf("could not open get valid extensions from flag (%s). Value given: %s", "--input-ext", validExtensions))
-	}
-
-	for _, extension := range extensions {
-		extensionsArr = append(extensionsArr, extension)
-	}
-
-	return extensionsArr, nil
-}
-
-// buildTLSConfig builds the TLS settings for the Consul client
 func buildTLSConfig(skipVerify bool, caFile, certFile, keyFile string) (*tls.Config, error) {
 	tlsConfig := &tls.Config{InsecureSkipVerify: skipVerify}
 

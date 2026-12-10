@@ -5,73 +5,48 @@ import (
 	"time"
 )
 
-const LogErr = "ERROR"
-const LogInfo = "INFO"
-const LogDebug = "DEBUG"
+const (
+	LogErr   = "ERROR"
+	LogInfo  = "INFO"
+	LogDebug = "DEBUG"
+)
 
-const LogLevelErr = 10
-const LogLevelInfo = 20
-const LogLevelDebug = 30
+const (
+	LogLevelErr   = 10
+	LogLevelInfo  = 20
+	LogLevelDebug = 30
+)
 
-// Levels are the log levels we respond to=o.
-var ErrorLevels = map[string]int{
+var LogLevels = map[string]int{
 	LogErr:   LogLevelErr,
 	LogInfo:  LogLevelInfo,
 	LogDebug: LogLevelDebug,
 }
 
-// ILogger is our logger interface
-type ILogger interface {
-	PrintError(msg string)
-	PrintInfo(msg string)
-	PrintDebug(msg string)
-	AddMessage(msg string)
-	GetMessages() []string
+type Logger struct {
+	level int
 }
 
-// logger is our ILogger interface concrete implementation. It's used throughout the
-// application to print/output messages to stdout
-type logger struct {
-	level    int
-	messages []string
+func NewLogger(level int) *Logger {
+	return &Logger{level: level}
 }
 
-// NewLogger is our logger constructor
-func NewLogger(level int) ILogger {
-	return &logger{
-		level:    level,
-		messages: []string{},
+func (l *Logger) PrintError(msg string) {
+	l.print(LogErr, msg)
+}
+
+func (l *Logger) PrintInfo(msg string) {
+	if l.level >= LogLevelInfo {
+		l.print(LogInfo, msg)
 	}
 }
 
-// PrintError prints a message of ERROR level
-func (logger *logger) PrintError(msg string) {
-	t := time.Now()
-	fmt.Println("[" + LogErr + "] [" + t.Format(time.StampMilli) + "] " + msg)
-}
-
-// PrintInfo prints a message of INFO level
-func (logger *logger) PrintInfo(msg string) {
-	t := time.Now()
-	if logger.level >= ErrorLevels[LogInfo] {
-		fmt.Println("[" + LogInfo + "]  [" + t.Format(time.StampMilli) + "] " + msg)
+func (l *Logger) PrintDebug(msg string) {
+	if l.level >= LogLevelDebug {
+		l.print(LogDebug, msg)
 	}
 }
 
-// PrintDebug prints a message of DEBUG level
-func (logger *logger) PrintDebug(msg string) {
-	t := time.Now()
-	if logger.level >= ErrorLevels[LogDebug] {
-		fmt.Println("[" + LogDebug + "] [" + t.Format(time.StampMilli) + "] " + msg)
-	}
-}
-
-// AddMessage add a message to internal logger message slice
-func (logger *logger) AddMessage(msg string) {
-	logger.messages = append(logger.messages, msg)
-}
-
-// GetMessages returns our internal message slice
-func (logger *logger) GetMessages() []string {
-	return logger.messages
+func (l *Logger) print(level, msg string) {
+	fmt.Printf("%-7s [%s] %s\n", "["+level+"]", time.Now().Format(time.StampMilli), msg)
 }
