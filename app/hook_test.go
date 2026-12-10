@@ -5,7 +5,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	"github.com/stretchr/testify/mock"
-	
+
 	"testing"
 )
 
