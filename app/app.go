@@ -20,10 +20,7 @@ func Run(cfg config.Config, log *util.Logger, syncOnce func() error) error {
 	case config.StrategyPoll:
 		return poll(time.Duration(cfg.PollInterval)*time.Second, log, syncOnce)
 	case config.StrategyHook:
-		if err := http.ListenAndServe(":8000", hook(log, syncOnce)); err != nil {
-			return util.Errorf(util.ErrorFailedHTTPServer, "Hook: %w", err)
-		}
-		return nil
+		return util.Errorf(util.ErrorFailedHTTPServer, "Hook: %w", http.ListenAndServe(":8000", hook(log, syncOnce)))
 	default:
 		return syncOnce()
 	}

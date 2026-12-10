@@ -2,7 +2,7 @@
 SRC=$(shell find . -type f -name '*.go' -not -path "./vendor/*")
 
 # Application main and final binary locations
-APP=cmd/gonsul.go
+APP=./cmd
 APP_BINARY=bin/gonsul
 
 # These are the values we want to pass for VERSION

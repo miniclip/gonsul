@@ -157,6 +157,7 @@ specifying flags is:
 --input-ext=
 --keep-ext=
 --timeout=
+-v
 ```
 
 Below is the full description for each individual command line flag.
@@ -176,7 +177,8 @@ This specifies a file with configuration settings for the options described belo
 
 ### `--strategy`
 
-> `require:` **yes**
+> `require:` **no**
+> `default:` **ONCE**
 > `example:` **`--strategy=ONCE`**
 
 This defines the mode that **Gonsul** should run at, having the following strategies:
@@ -189,7 +191,8 @@ operations it finds
 (updates, inserts and optionally deletes as well, see details below), after it finishes, Gonsul will
 terminate
 gracefully (exit 0). If something goes wrong, Gonsul will exit with one of the exit codes.
-- **`POLL`** In this mode, Gonsul will start polling the repository every *X* minutes and check for
+- **`POLL`** In this mode, Gonsul will start polling the repository every `--poll-interval`
+seconds and check for
 differences
 **applying the same logic as the `once` strategy**. The process will work forever and it will only
 stop on any error or
@@ -241,6 +244,7 @@ case we're connecting through SSH with a key.
 ### `--repo-ssh-user`
 
 > `require:` **no**
+> `default:` **git**
 > `example:` **`--repo-ssh-user=git`**
 
 This is only required if the previous flag was given and it tell Gonsul what user we should use when
@@ -288,20 +292,20 @@ which is normally not desired. Most of the times we should/must use this flag.
 
 ### `--repo-root`
 
-> `require:` **yes**
+> `require:` **no**
+> `default:` **/tmp/gonsul/repo**
 > `example:` **`--repo-root=/home/user/gonsul/repo_dir`**
 
-This is the absolute path where Gonsul should clone the repository in your OS filesystem. This is a
-required field, and
-when provided without providing the previous flag `--repo-url`, Gonsul will try to parse the given
+This is the absolute path where Gonsul should clone the repository in your OS filesystem. Give each
+Gonsul instance on a host its own path. When provided without providing the previous flag
+`--repo-url`, Gonsul will try to parse the given
 absolute path without
 using GIT. This could be useful if you want to use Gonsul as filesystem parser and Consul sync
 without doing any GIT
 operations.
 
-**Note:** This value/path will be used as the the hierarchy path on Consul if no value is given on
-above `--repo-base-path`
-which in many cases is not intended. Most of the times, we should also use the flag above.
+**Note:** Consul keys are the file paths relative to `--repo-root` plus `--repo-base-path`
+(prefixed with `--consul-base-path`).
 
 ### `--consul-url`
 
@@ -398,7 +402,7 @@ JSON file expanding. Some important ones are:
 
 - Any **arrays found** are inserted into Consul as a bracketed, space separated value string,
 for example: `[val1 val2 otherval]`
-- **Null values** create no key.
+- **Empty strings and null values** create no key.
 - A file whose top level isn't an object (e.g. an array) is stored as one value under the
 file's key.
 - All the **boolean values** are inserted into Consul as strings `true` and `false`. This might
@@ -426,7 +430,7 @@ YAML file expanding. Some important ones are:
 
 - Any **arrays found** are inserted into Consul as a bracketed, space separated value string,
 for example: `[val1 val2 otherval]`
-- **Null values** create no key.
+- **Empty strings and null values** create no key.
 - A file whose top level isn't an object (e.g. an array) is stored as one value under the
 file's key.
 - All the **boolean values** are inserted into Consul as strings `true` and `false`. This might
@@ -440,7 +444,7 @@ Consul.
 ### `--secrets-file`
 
 > `require:` **no**
-> `example:` **`--secret-files=secrets.json`**
+> `example:` **`--secrets-file=secrets.json`**
 
 This is the location for a secrets file. You can either pass a relative path and Gonsul will look
 for it into the
@@ -452,7 +456,8 @@ values. This is done using
 
 The file is read again on every sync (after the repository is updated), and it is never synced to
 Consul itself, even when it lives in the repository. A placeholder with no matching secret stops the
-sync with exit code 70.
+sync with exit code 70, and so do mustache partials (`{{> file}}`), which would otherwise read files
+from the host.
 
 This file must be a valid JSON map, where the keys are the placeholders and the values the actual
 secrets.  An example
@@ -524,7 +529,8 @@ running in
 
 This is the file extensions that Gonsul should consider as inputs to populate our Consul. Please
 set each extension
-without the dot, and separate each extension with a comma.
+without the dot, and separate each extension with a comma (spaces are ignored). Files inside `.git`
+are never read.
 
 ### `--keep-ext`
 

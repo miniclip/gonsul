@@ -45,7 +45,7 @@ type Config struct {
 	SecretsFile     string
 	AllowDeletes    string // DeletesAllow, DeletesRefuse or DeletesSkip
 	PollInterval    int
-	ValidExtensions []string // without dots
+	ValidExtensions []string // without dots or spaces
 	KeepFileExt     bool
 	Timeout         int
 	ShowVersion     bool
@@ -99,16 +99,17 @@ func Load(args []string) (Config, error) {
 		return c, nil
 	}
 
-	if c.ConsulURL == "" || extensions == "" {
+	for _, ext := range strings.Split(extensions, ",") {
+		if ext = strings.Trim(strings.TrimSpace(ext), "."); ext != "" {
+			c.ValidExtensions = append(c.ValidExtensions, ext)
+		}
+	}
+	if c.ConsulURL == "" || len(c.ValidExtensions) == 0 {
 		fs.PrintDefaults()
 		return c, errors.New("required flags not set")
 	}
 	if c.RepoRootDir == "" {
 		return c, errors.New("--repo-root must not be empty")
-	}
-
-	for _, ext := range strings.Split(extensions, ",") {
-		c.ValidExtensions = append(c.ValidExtensions, strings.Trim(ext, "."))
 	}
 
 	c.Strategy = strings.ToUpper(c.Strategy)

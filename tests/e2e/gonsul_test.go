@@ -123,7 +123,7 @@ func TestBasePathSlashes(t *testing.T) {
 
 func TestValues(t *testing.T) {
 	e := setup(t, map[string]string{
-		"n.json":    `{"big": 1000000, "small": 0.000001, "empty": ""}`,
+		"n.json":    `{"big": 1000000, "small": 0.000001, "id": 9007199254740993, "ratio": 1.10, "empty": ""}`,
 		"list.json": `[1, 2]`,
 		"y.yml":     "ports: {80: http}\n",
 	})
@@ -131,6 +131,8 @@ func TestValues(t *testing.T) {
 	assertKV(t, e.kv(), map[string]string{
 		"n/big":      "1000000",
 		"n/small":    "0.000001",
+		"n/id":       "9007199254740993",
+		"n/ratio":    "1.10",
 		"list":       "[1 2]",
 		"y/ports/80": "http",
 	})
@@ -157,6 +159,20 @@ func TestSecretsFileInRepo(t *testing.T) {
 	e := setup(t, map[string]string{"db.txt": "pass={{{PASS}}}", "secrets.json": `{"PASS": "s&cret"}`})
 	assertCode(t, e.gonsul("--secrets-file=secrets.json"), 0)
 	assertKV(t, e.kv(), map[string]string{"db": "pass=s&cret"})
+}
+
+// mustache partials would read any file on the host into Consul.
+func TestPartialsRejected(t *testing.T) {
+	e := setup(t, map[string]string{"leak.txt": "{{> /etc/hosts}}", "secrets.json": `{}`})
+	assertCode(t, e.gonsul("--secrets-file=secrets.json"), 70)
+	assertKV(t, e.kv(), map[string]string{})
+}
+
+// .git/config can hold the repo URL's credentials; extension lists are trimmed.
+func TestGitDirNeverSynced(t *testing.T) {
+	e := setup(t, map[string]string{"a.txt": "1", "b.json": `{}`})
+	assertCode(t, e.gonsul("--input-ext= json, txt,"), 0)
+	assertKV(t, e.kv(), map[string]string{"a": "1", "b": "{}"})
 }
 
 func TestMissingSecretFails(t *testing.T) {
