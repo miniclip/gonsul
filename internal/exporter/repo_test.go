@@ -1,6 +1,9 @@
 package exporter
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRemoteURLHelpers(t *testing.T) {
 	for in, want := range map[string]string{
@@ -10,6 +13,14 @@ func TestRemoteURLHelpers(t *testing.T) {
 	} {
 		if got := withoutCredentials(in); got != want {
 			t.Errorf("withoutCredentials(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for repoURL, msg := range map[string]string{
+		"https://ghp_TOKEN@example.com/r.git":   `Get "https://ghp_TOKEN@example.com/r.git/info/refs": refused`,
+		"https://u:Secr3t%zz@example.com/r.git": `parse "https://u:Secr3t%zz@example.com/r.git": invalid URL escape`,
+	} {
+		if got := redact(msg, repoURL); strings.Contains(got, "TOKEN") || strings.Contains(got, "Secr3t") {
+			t.Errorf("redact left credentials in %q", got)
 		}
 	}
 	for u, want := range map[string]bool{

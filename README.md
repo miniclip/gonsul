@@ -292,8 +292,8 @@ this folder down.
 
 **Note2:** Symlinks under this path are not supported: Gonsul stops with exit code 60 rather than
 read outside the repository or drop the keys behind them. Git submodules are updated to the commit
-the repository records on every sync; a remote repository can't use local (path or `file://`)
-submodule URLs.
+the repository records on every sync (nested submodules aren't fetched); a remote repository can't
+use local (path or `file://`) submodule URLs.
 
 ### `--repo-root`
 
