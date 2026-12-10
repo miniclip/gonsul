@@ -20,6 +20,10 @@ type ConfigFlags struct {
 	ConsulURL       *string
 	ConsulACL       *string
 	ConsulBasePath  *string
+	ConsulCAFile    *string
+	ConsulCertFile  *string
+	ConsulKeyFile   *string
+	SkipTLSVerify   *bool
 	ExpandJSON      *bool
 	ExpandYAML      *bool
 	SecretsFile     *string
@@ -50,6 +54,10 @@ func parseFlags() ConfigFlags {
 	flags.ConsulURL = flag.String("consul-url", "", "(REQUIRED) The Consul URL REST API endpoint (Full URL with scheme)")
 	flags.ConsulACL = flag.String("consul-acl", "", "The Consul ACL to use (Must have write on the KV following --consul-base path)")
 	flags.ConsulBasePath = flag.String("consul-base-path", "", "The base KV path will be prefixed to dir path")
+	flags.ConsulCAFile = flag.String("consul-ca-file", "", "PEM CA certificate(s) to verify Consul with, instead of the system roots")
+	flags.ConsulCertFile = flag.String("consul-cert-file", "", "PEM client certificate for mTLS with Consul (requires --consul-key-file)")
+	flags.ConsulKeyFile = flag.String("consul-key-file", "", "PEM client private key for mTLS with Consul (requires --consul-cert-file)")
+	flags.SkipTLSVerify = flag.Bool("skip-tls-certificate-validation", false, "Skip verifying Consul's TLS certificate. Insecure, for testing only (Default false)")
 	flags.ExpandJSON = flag.Bool("expand-json", false, "Expand and parse JSON files as full paths? (Default false)")
 	flags.ExpandYAML = flag.Bool("expand-yaml", false, "Expand and parse YAML files as full paths? (Default false)")
 	flags.SecretsFile = flag.String("secrets-file", "", "A key value json file with placeholders->secrets mapping, in order to do on the fly replace")

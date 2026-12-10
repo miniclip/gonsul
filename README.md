@@ -143,6 +143,10 @@ specifying flags is:
 --consul-url=
 --consul-acl=
 --consul-base-path=
+--consul-ca-file=
+--consul-cert-file=
+--consul-key-file=
+--skip-tls-certificate-validation=
 --log-level=
 --expand-json=
 --secrets-file=
@@ -327,6 +331,37 @@ This is the prefix for all generated keys that Gonsul will look at.
 automatically appended.
 This is useful when the Consul cluster as all the KV paths segregated (namespaced) by teams or
 projects.
+
+### `--consul-ca-file`
+
+> `require:` **no**
+> `example:` **`--consul-ca-file=/path/to/ca.pem`**
+
+PEM file with the CA certificate(s) used to verify Consul's TLS certificate, instead of the
+system's trusted roots. Use it when Consul's certificate is signed by a private CA.
+
+### `--consul-cert-file`
+
+> `require:` **no** (unless `--consul-key-file` is set)
+> `example:` **`--consul-cert-file=/path/to/client.pem`**
+
+PEM client certificate Gonsul presents to Consul, for mutual TLS (`verify_incoming`). Must be set
+together with `--consul-key-file`.
+
+### `--consul-key-file`
+
+> `require:` **no** (unless `--consul-cert-file` is set)
+> `example:` **`--consul-key-file=/path/to/client-key.pem`**
+
+PEM private key for `--consul-cert-file`.
+
+### `--skip-tls-certificate-validation`
+
+> `require:` **no**
+> `example:` **`--skip-tls-certificate-validation=true`**
+
+Skips verifying Consul's TLS certificate. This is insecure: anyone able to intercept the connection
+can read and change what Gonsul writes. Prefer `--consul-ca-file`; use this only for testing.
 
 ### `--log-level`
 

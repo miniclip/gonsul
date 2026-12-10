@@ -3,6 +3,8 @@ package config
 import (
 	"github.com/miniclip/gonsul/internal/util"
 
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,7 @@ type config struct {
 	consulURL       string
 	consulACL       string
 	consulBasePath  string
+	tlsConfig       *tls.Config
 	expandJSON      bool
 	expandYAML      bool
 	doSecrets       bool
@@ -60,6 +63,7 @@ type IConfig interface {
 	GetConsulURL() string
 	GetConsulACL() string
 	GetConsulBasePath() string
+	GetTLSConfig() *tls.Config
 	ShouldExpandJSON() bool
 	ShouldExpandYAML() bool
 	DoSecrets() bool
@@ -132,6 +136,11 @@ func buildConfig(flags ConfigFlags) (*config, error) {
 		return nil, errors.New(fmt.Sprintf("log level invalid, must be one of: %s, %s, %s", util.LogErr, util.LogInfo, util.LogDebug))
 	}
 
+	tlsConfig, err := buildTLSConfig(*flags.SkipTLSVerify, *flags.ConsulCAFile, *flags.ConsulCertFile, *flags.ConsulKeyFile)
+	if err != nil {
+		return nil, err
+	}
+
 	// Should we build a secrets map for on-the-fly mustache replacement
 	if *flags.SecretsFile != "" {
 		secrets, err = buildSecretsMap(*flags.SecretsFile, *flags.RepoRootDir)
@@ -155,6 +164,7 @@ func buildConfig(flags ConfigFlags) (*config, error) {
 		consulURL:       *flags.ConsulURL,
 		consulACL:       *flags.ConsulACL,
 		consulBasePath:  *flags.ConsulBasePath,
+		tlsConfig:       tlsConfig,
 		expandJSON:      *flags.ExpandJSON,
 		expandYAML:      *flags.ExpandYAML,
 		doSecrets:       doSecrets,
@@ -219,6 +229,10 @@ func (config *config) GetConsulACL() string {
 
 func (config *config) GetConsulBasePath() string {
 	return config.consulBasePath
+}
+
+func (config *config) GetTLSConfig() *tls.Config {
+	return config.tlsConfig
 }
 
 func (config *config) ShouldExpandJSON() bool {
@@ -307,4 +321,33 @@ func setValidExtensions(validExtensions string) ([]string, error) {
 	}
 
 	return extensionsArr, nil
+}
+
+// buildTLSConfig builds the TLS settings for the Consul client
+func buildTLSConfig(skipVerify bool, caFile, certFile, keyFile string) (*tls.Config, error) {
+	tlsConfig := &tls.Config{InsecureSkipVerify: skipVerify}
+
+	if caFile != "" {
+		caPEM, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("consul-ca-file: %w", err)
+		}
+		tlsConfig.RootCAs = x509.NewCertPool()
+		if !tlsConfig.RootCAs.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("consul-ca-file: no PEM certificates in %s", caFile)
+		}
+	}
+
+	if (certFile == "") != (keyFile == "") {
+		return nil, errors.New("consul-cert-file and consul-key-file must be set together")
+	}
+	if certFile != "" {
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("consul-cert-file/consul-key-file: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
+	}
+
+	return tlsConfig, nil
 }
