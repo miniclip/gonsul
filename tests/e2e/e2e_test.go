@@ -93,6 +93,14 @@ func (r *repo) remove(paths ...string) {
 	r.commit(nil)
 }
 
+func (r *repo) symlink(target, name string) {
+	r.t.Helper()
+	if err := os.Symlink(target, filepath.Join(r.dir, name)); err != nil {
+		r.t.Fatal(err)
+	}
+	r.commit(nil)
+}
+
 func writeFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	for name, content := range files {

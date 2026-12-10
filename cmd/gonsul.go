@@ -34,19 +34,26 @@ func main() {
 
 	log := util.NewLogger(cfg.LogLevel)
 
-	// On SIGINT/SIGTERM, wait for any Consul writes in flight, then exit.
+	// On SIGINT/SIGTERM exit at once, or after the Consul writes in flight, with their result.
 	var writing sync.Mutex
+	var writeErr error // guarded by writing
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-signals
 		fmt.Print(" Interrupt received, waiting for work to finish... ")
-		writing.Lock()
+		code := 0
+		if !writing.TryLock() {
+			writing.Lock()
+			if code = util.ExitCode(writeErr); writeErr != nil {
+				log.PrintError(writeErr.Error())
+			}
+		}
 		fmt.Print(" Quitting!")
-		os.Exit(0)
+		os.Exit(code)
 	}()
 
-	imp := importer.New(cfg, log, &writing)
+	imp := importer.New(cfg, log)
 	err = app.Run(cfg, log, func() error {
 		log.PrintDebug("Starting data retrieve from GIT")
 		desired, err := exporter.Export(cfg, log)
@@ -54,7 +61,14 @@ func main() {
 			return err
 		}
 		log.PrintDebug("Starting data import to Consul")
-		return imp.Sync(desired)
+		plan, err := imp.Plan(desired)
+		if err != nil || cfg.DryRun() {
+			return err
+		}
+		writing.Lock()
+		defer writing.Unlock()
+		writeErr = imp.Apply(plan)
+		return writeErr
 	})
 	if err != nil {
 		log.PrintError(err.Error())

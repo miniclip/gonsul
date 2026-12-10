@@ -272,6 +272,7 @@ commands on the repository.
 ### `--repo-base-path`
 
 > `require:` **no**
+> `default:` **/**
 > `example:` **`--repo-base-path=configs/relative/path`**
 
 This is the relative folder, inside our repository, that Gonsul should consider and parse as values
@@ -286,9 +287,9 @@ to look for a Consul KV path that starts with `configs/relative/path` but instea
 deeper path from
 this folder down.
 
-**Note2:** If this flag is not set, the below value of `--repo-root` will be used as the hierarchy
-path within Consul,
-which is normally not desired. Most of the times we should/must use this flag.
+**Note2:** Symlinks under this path are not supported: Gonsul stops with exit code 60 rather than
+read outside the repository or drop the keys behind them. Git submodules are updated to the commit
+the repository records on every sync.
 
 ### `--repo-root`
 
@@ -384,7 +385,8 @@ debugging information such
 as what tasks are being processed.
 - `INFO` In this mode it will output all the information below plus some useful information such
 as processed keys.
-- `ERROR` In this mode, Gonsul will only output only error messages.
+- `ERROR` In this mode, Gonsul will only output only error messages (and the table of operations,
+which is printed at every level).
 
 ### `--expand-json`
 
@@ -446,10 +448,11 @@ Consul.
 > `require:` **no**
 > `example:` **`--secrets-file=secrets.json`**
 
-This is the location for a secrets file. You can either pass a relative path and Gonsul will look
-for it into the
-`--repo-root` path or you can pass an absolute path. If this value is passed and the file is found
-and checked as valid,
+This is the location for a secrets file. You can either pass an absolute path or a relative one,
+which Gonsul looks for in the working directory and then in the
+`--repo-root` path. A cloned `--repo-root` belongs to Gonsul: files there that aren't committed are
+removed on every sync, so keep an uncommitted secrets file outside it. If this value is passed and
+the file is found and checked as valid,
 Gonsul will try to do an on-the-fly search and replace any placeholders for the corresponding
 values. This is done using
 [mustache](https://mustache.github.io/) template system.
@@ -530,7 +533,7 @@ running in
 This is the file extensions that Gonsul should consider as inputs to populate our Consul. Please
 set each extension
 without the dot, and separate each extension with a comma (spaces are ignored). Files inside `.git`
-are never read.
+are never read. An expanded YAML file must hold a single document.
 
 ### `--keep-ext`
 

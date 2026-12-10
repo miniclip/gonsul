@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/miniclip/gonsul/internal/config"
@@ -32,16 +31,13 @@ const (
 )
 
 type Importer struct {
-	cfg     config.Config
-	log     *util.Logger
-	consul  consul
-	prefix  string // --consul-base-path without leading or trailing slashes
-	writing sync.Locker
+	cfg    config.Config
+	log    *util.Logger
+	consul consul
+	prefix string // --consul-base-path without leading or trailing slashes
 }
 
-// New returns an Importer that holds writing while it writes to Consul,
-// so whoever takes writing never interrupts a sync halfway.
-func New(cfg config.Config, log *util.Logger, writing sync.Locker) *Importer {
+func New(cfg config.Config, log *util.Logger) *Importer {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = cfg.TLS
 	return &Importer{
@@ -52,16 +48,21 @@ func New(cfg config.Config, log *util.Logger, writing sync.Locker) *Importer {
 			acl:    cfg.ConsulACL,
 			client: &http.Client{Transport: transport, Timeout: time.Duration(cfg.Timeout) * time.Second},
 		},
-		prefix:  strings.Trim(cfg.ConsulBasePath, "/"),
-		writing: writing,
+		prefix: strings.Trim(cfg.ConsulBasePath, "/"),
 	}
 }
 
-// Sync makes Consul's KV under the base path match desired, whose keys are relative to it.
-func (im *Importer) Sync(desired map[string]string) error {
+type Plan struct {
+	ops  []op
+	txns [][]op
+}
+
+// Plan prints the writes that make Consul's KV under the base path match desired,
+// whose keys are relative to it.
+func (im *Importer) Plan(desired map[string]string) (*Plan, error) {
 	live, err := im.consul.list(im.prefix)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	want := make(map[string]string, len(desired))
@@ -76,17 +77,16 @@ func (im *Importer) Sync(desired map[string]string) error {
 	} else {
 		printTable(txns)
 	}
+	return &Plan{ops: ops, txns: txns}, nil
+}
 
-	if im.cfg.DryRun() {
-		return nil
-	}
-	if deletes := keys(ops, opDelete); len(deletes) > 0 && im.cfg.AllowDeletes != config.DeletesAllow {
+// Apply writes p, unless it deletes and deletes are not allowed.
+func (im *Importer) Apply(p *Plan) error {
+	if deletes := keys(p.ops, opDelete); len(deletes) > 0 && im.cfg.AllowDeletes != config.DeletesAllow {
 		return &util.Error{Code: util.ErrorDeleteNotAllowed, Err: &util.DeletesRefused{Paths: deletes}}
 	}
 
-	im.writing.Lock()
-	defer im.writing.Unlock()
-	for i, txn := range txns {
+	for i, txn := range p.txns {
 		if err := im.consul.txn(txn); err != nil {
 			return fmt.Errorf("%w in Batch %d", err, i+1)
 		}
@@ -96,7 +96,7 @@ func (im *Importer) Sync(desired map[string]string) error {
 	}
 
 	im.log.PrintInfo(fmt.Sprintf("Finished: %d Inserts, %d Updates %d Deletes",
-		len(keys(ops, opInsert)), len(keys(ops, opUpdate)), len(keys(ops, opDelete))))
+		len(keys(p.ops, opInsert)), len(keys(p.ops, opUpdate)), len(keys(p.ops, opDelete))))
 	return nil
 }
 

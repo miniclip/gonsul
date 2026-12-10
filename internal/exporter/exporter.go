@@ -73,11 +73,11 @@ func Export(cfg config.Config, log *util.Logger) (map[string]string, error) {
 	return kv, nil
 }
 
-// loadSecrets reads --secrets-file (relative paths are under --repo-root) and returns
-// its FileInfo so the file itself is never synced.
+// loadSecrets reads --secrets-file, relative to the working directory or else to --repo-root,
+// and returns its FileInfo so the file itself is never synced.
 func loadSecrets(cfg config.Config) (os.FileInfo, map[string]string, error) {
 	file := cfg.SecretsFile
-	if !filepath.IsAbs(file) {
+	if _, err := os.Stat(file); os.IsNotExist(err) && !filepath.IsAbs(file) {
 		file = filepath.Join(cfg.RepoRootDir, file)
 	}
 	info, err := os.Stat(file)
@@ -96,6 +96,7 @@ func loadSecrets(cfg config.Config) (os.FileInfo, map[string]string, error) {
 }
 
 // A missing or unreadable file must fail: read as empty, its keys would be deleted.
+// So do symlinks: followed, they read outside the repository; skipped, their keys go.
 func readDir(cfg config.Config, dir string, skip os.FileInfo) (map[string]string, error) {
 	kv := map[string]string{}
 	err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, err error) error {
@@ -104,6 +105,9 @@ func readDir(cfg config.Config, dir string, skip os.FileInfo) (map[string]string
 		}
 		if d.IsDir() && d.Name() == ".git" {
 			return fs.SkipDir
+		}
+		if !d.IsDir() && !d.Type().IsRegular() {
+			return util.Errorf(util.ErrorFailedCloning, "reading repository: %s is not a regular file", file)
 		}
 		if d.IsDir() || !slices.Contains(cfg.ValidExtensions, strings.TrimPrefix(filepath.Ext(file), ".")) {
 			return nil
@@ -131,25 +135,40 @@ func readDir(cfg config.Config, dir string, skip os.FileInfo) (map[string]string
 
 // Structured files must parse, expanded or not.
 var formats = map[string]struct {
-	decode func([]byte, any) error
+	decode func([]byte) ([]any, error) // one value per document
 	expand func(config.Config) bool
 }{
 	".json": {decodeJSON, func(c config.Config) bool { return c.ExpandJSON }},
-	".yaml": {yaml.Unmarshal, func(c config.Config) bool { return c.ExpandYAML }},
-	".yml":  {yaml.Unmarshal, func(c config.Config) bool { return c.ExpandYAML }},
+	".yaml": {decodeYAML, func(c config.Config) bool { return c.ExpandYAML }},
+	".yml":  {decodeYAML, func(c config.Config) bool { return c.ExpandYAML }},
 }
 
 // decodeJSON keeps numbers as written: float64 would round 9007199254740993 and drop 1.10's 0.
-func decodeJSON(data []byte, v any) error {
+func decodeJSON(data []byte) ([]any, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	if err := d.Decode(v); err != nil {
-		return err
+	var v any
+	if err := d.Decode(&v); err != nil {
+		return nil, err
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return errors.New("invalid data after top-level value")
+		return nil, errors.New("invalid data after top-level value")
 	}
-	return nil
+	return []any{v}, nil
+}
+
+func decodeYAML(data []byte) ([]any, error) {
+	d := yaml.NewDecoder(bytes.NewReader(data))
+	var docs []any
+	for {
+		var v any
+		if err := d.Decode(&v); err == io.EOF {
+			return docs, nil
+		} else if err != nil {
+			return nil, err
+		}
+		docs = append(docs, v)
+	}
 }
 
 func addFile(cfg config.Config, rel string, content []byte, kv map[string]string) error {
@@ -160,12 +179,17 @@ func addFile(cfg config.Config, rel string, content []byte, kv map[string]string
 	}
 
 	if f, ok := formats[ext]; ok {
-		var tree any
-		if err := f.decode(content, &tree); err != nil {
+		docs, err := f.decode(content)
+		if err == nil && len(docs) > 1 && f.expand(cfg) {
+			err = errors.New("cannot expand more than one document")
+		}
+		if err != nil {
 			return util.Errorf(util.ErrorFailedJsonDecode, "error parsing %s file: %s with Message: %s", strings.ToUpper(ext[1:]), key, err)
 		}
 		if f.expand(cfg) {
-			flatten(key, tree, kv)
+			for _, doc := range docs {
+				flatten(key, doc, kv)
+			}
 			return nil
 		}
 	}

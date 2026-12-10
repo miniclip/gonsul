@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 
 	"github.com/miniclip/gonsul/internal/util"
@@ -18,7 +19,8 @@ type consul struct {
 
 // list returns every key under prefix with its base64 value.
 func (c consul) list(prefix string) (map[string]string, error) {
-	resp, body, err := c.do(http.MethodGet, "/"+path.Join("v1/kv", prefix)+"/?recurse=true", nil)
+	kv := url.URL{Path: path.Join("/v1/kv", prefix) + "/"}
+	resp, body, err := c.do(http.MethodGet, kv.EscapedPath()+"?recurse=true", nil)
 	if err != nil {
 		return nil, err
 	}

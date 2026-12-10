@@ -412,3 +412,43 @@ func TestUnreadableRepoFailsInsteadOfDeleting(t *testing.T) {
 		assertKV(t, e.kv(), map[string]string{"a": "1", "b": "2"})
 	})
 }
+
+// Followed, a symlink reads outside the repository; skipped, its keys would be deleted.
+func TestSymlinksFail(t *testing.T) {
+	t.Run("file", func(t *testing.T) {
+		e := setup(t, map[string]string{"a.txt": "1"})
+		e.repo.symlink(".git/config", "gitcfg.ini")
+		assertCode(t, e.gonsul("--input-ext=txt,ini"), 60)
+		assertKV(t, e.kv(), map[string]string{})
+	})
+
+	t.Run("base path", func(t *testing.T) {
+		e := setup(t, map[string]string{"real/a.txt": "1"})
+		assertCode(t, e.gonsul("--repo-base-path=real"), 0)
+		e.repo.symlink("real", "configs")
+		assertCode(t, e.gonsul("--repo-base-path=configs", "--allow-deletes=true"), 60)
+		assertKV(t, e.kv(), map[string]string{"a": "1"})
+	})
+}
+
+func TestSubmoduleUpdates(t *testing.T) {
+	sub := newRepo(t, map[string]string{"s.txt": "v1"})
+	e := setup(t, map[string]string{"a.txt": "1"})
+	e.repo.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.dir, "sub")
+	e.repo.commit(nil)
+	assertCode(t, e.gonsul(), 0)
+	assertKV(t, e.kv(), map[string]string{"a": "1", "sub/s": "v1"})
+
+	sub.commit(map[string]string{"s.txt": "v2"})
+	e.repo.git("-c", "protocol.file.allow=always", "submodule", "update", "-q", "--remote")
+	e.repo.commit(nil)
+	assertCode(t, e.gonsul(), 0)
+	assertKV(t, e.kv(), map[string]string{"a": "1", "sub/s": "v2"})
+}
+
+func TestMultiDocumentYAML(t *testing.T) {
+	e := setup(t, map[string]string{"m.yaml": "a: 1\n---\nb: 2\n"})
+	assertCode(t, e.gonsul("--input-ext=yaml", "--expand-yaml"), 51)
+	assertCode(t, e.gonsul("--input-ext=yaml"), 0)
+	assertKV(t, e.kv(), map[string]string{"m": "a: 1\n---\nb: 2\n"})
+}

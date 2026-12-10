@@ -28,10 +28,9 @@ func syncRepo(cfg config.Config, log *util.Logger) error {
 	if errors.Is(err, git.ErrRepositoryNotExists) {
 		log.PrintDebug("REPO: cloning into " + cfg.RepoRootDir)
 		repo, err = git.PlainClone(cfg.RepoRootDir, false, &git.CloneOptions{
-			URL:               cfg.RepoURL,
-			RemoteName:        cfg.RepoRemoteName,
-			RecurseSubmodules: git.DefaultSubmoduleRecursionDepth,
-			Auth:              auth,
+			URL:        cfg.RepoURL,
+			RemoteName: cfg.RepoRemoteName,
+			Auth:       auth,
 		})
 	}
 	if err != nil {
@@ -63,6 +62,14 @@ func syncRepo(cfg config.Config, log *util.Logger) error {
 	})
 	if err != nil {
 		return repoError("checking out %s: %w", cfg.RepoBranch, err)
+	}
+
+	submodules, err := workTree.Submodules()
+	if err == nil {
+		err = submodules.Update(&git.SubmoduleUpdateOptions{Init: true, RecurseSubmodules: git.DefaultSubmoduleRecursionDepth, Auth: auth})
+	}
+	if err != nil {
+		return repoError("updating submodules: %w", err)
 	}
 	return nil
 }
