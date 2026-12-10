@@ -1,7 +1,6 @@
-version: '3.5'
 services:
   consul:
-    image: consul:1.5.1
+    image: hashicorp/consul:2.1
     ports:
       - "8301:8301"
       - "8500:8500"

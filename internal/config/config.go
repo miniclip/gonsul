@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/namsral/flag"
 	"io/ioutil"
 	"os"
 	"strings"
-	"github.com/namsral/flag"
 )
 
 const StrategyDry = "DRYRUN"
