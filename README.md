@@ -65,13 +65,14 @@ All the files content would be inserted, respectively, into the following Consul
 as keys and their
 content as values for Consul. Any other files are disregarded. Also, `.json` files are treated and
 validated as valid
-JSON, and inserted into Consul pretty formatted.
+JSON (and `.yaml`/`.yml` files as valid YAML), and inserted into Consul as they are. Files that
+are empty or only whitespace are not keys: emptying a file deletes its key.
 
 **Note 2:** You can instruct Gonsul to expand the JSON files, so it will parse the structure,
 appending the JSON path
 to the previous folder structure, creating single Consul KV entries for each value. **Caveats:** Any
 arrays found are
-inserted into Consul a bracketed comma separated value string. More details on this on the flags
+inserted into Consul as a bracketed, space separated value string. More details on this on the flags
 description.
 
 ## Some Features
@@ -103,7 +104,7 @@ of KV paths that it
 would delete, allowing a team member to decide whether to manually run the operation or investigate
 any ACL problem
 before disaster.
-- Gonsul **handles secrets substitution** using [mustache.go](https://github.com/hoisie/mustache)
+- Gonsul **handles secrets substitution** using [mustache](https://github.com/cbroglie/mustache)
 avoiding the need of
 extra tooling for this small task. In our case, having all our configurations in GIT is a really
 important way to keep a
@@ -115,6 +116,8 @@ this below)
 - Finally Gonsul **does not rely on any OS external tool** (such as GIT) as it does not shell out
 any operations. All
 tasks are natively handled by Gonsul, as long as filesystem and network permission/access exists.
+The one exception is a local repository URL (a path or `file://`), which goes through the host's
+`git`.
 
 ## Available Flags
 
@@ -149,11 +152,14 @@ specifying flags is:
 --skip-tls-certificate-validation=
 --log-level=
 --expand-json=
+--expand-yaml=
 --secrets-file=
 --allow-deletes=
 --poll-interval=
 --input-ext=
 --keep-ext=
+--timeout=
+-v
 ```
 
 Below is the full description for each individual command line flag.
@@ -173,7 +179,8 @@ This specifies a file with configuration settings for the options described belo
 
 ### `--strategy`
 
-> `require:` **yes**
+> `require:` **no**
+> `default:` **ONCE**
 > `example:` **`--strategy=ONCE`**
 
 This defines the mode that **Gonsul** should run at, having the following strategies:
@@ -186,14 +193,15 @@ operations it finds
 (updates, inserts and optionally deletes as well, see details below), after it finishes, Gonsul will
 terminate
 gracefully (exit 0). If something goes wrong, Gonsul will exit with one of the exit codes.
-- **`POLL`** In this mode, Gonsul will start polling the repository every *X* minutes and check for
+- **`POLL`** In this mode, Gonsul will start polling the repository every `--poll-interval`
+seconds and check for
 differences
 **applying the same logic as the `once` strategy**. The process will work forever and it will only
 stop on any error or
 a *SIGINT* is received.
 - **`HOOK`** This is the last strategy type, and in this mode, Gonsul will lauch an HTTP server that
-listens on a
-specified port waiting for `GET` request triggering and **applying the same logic as the `once`
+listens on port 8000 waiting for `GET /v1/run` requests triggering and
+**applying the same logic as the `once`
 strategy**. Again, this
 process will live forever until it receives a *SIGINT* signal. Also, the HTTP server will only
 process one request at a
@@ -216,7 +224,8 @@ example)
 This flag will tell Gonsul where it should clone/checkout the repository from. This should be a
 fully qualified GIT url
 (either ssh, http or https). Please provide the full URL, with any ports, credentials or whatever
-you would normally use.
+you would normally use. Credentials can change between runs (e.g. a rotated token) and are never
+printed.
 
 **Note:** If you do not provide this flag, Gonsul will still look at the filesystem `--repo-root`
 folder and try to
@@ -238,6 +247,7 @@ case we're connecting through SSH with a key.
 ### `--repo-ssh-user`
 
 > `require:` **no**
+> `default:` **git**
 > `example:` **`--repo-ssh-user=git`**
 
 This is only required if the previous flag was given and it tell Gonsul what user we should use when
@@ -265,6 +275,7 @@ commands on the repository.
 ### `--repo-base-path`
 
 > `require:` **no**
+> `default:` **/**
 > `example:` **`--repo-base-path=configs/relative/path`**
 
 This is the relative folder, inside our repository, that Gonsul should consider and parse as values
@@ -279,26 +290,27 @@ to look for a Consul KV path that starts with `configs/relative/path` but instea
 deeper path from
 this folder down.
 
-**Note2:** If this flag is not set, the below value of `--repo-root` will be used as the hierarchy
-path within Consul,
-which is normally not desired. Most of the times we should/must use this flag.
+**Note2:** Symlinks under this path are not supported: Gonsul stops with exit code 60 rather than
+read outside the repository or drop the keys behind them. Git submodules are updated to the commit
+the repository records on every sync (nested submodules aren't fetched); a remote repository can't
+use local (path or `file://`) submodule URLs.
 
 ### `--repo-root`
 
-> `require:` **yes**
+> `require:` **no**
+> `default:` **/tmp/gonsul/repo**
 > `example:` **`--repo-root=/home/user/gonsul/repo_dir`**
 
-This is the absolute path where Gonsul should clone the repository in your OS filesystem. This is a
-required field, and
-when provided without providing the previous flag `--repo-url`, Gonsul will try to parse the given
+This is the absolute path where Gonsul should clone the repository in your OS filesystem. Give each
+Gonsul instance on a host its own path. When provided without providing the previous flag
+`--repo-url`, Gonsul will try to parse the given
 absolute path without
 using GIT. This could be useful if you want to use Gonsul as filesystem parser and Consul sync
 without doing any GIT
 operations.
 
-**Note:** This value/path will be used as the the hierarchy path on Consul if no value is given on
-above `--repo-base-path`
-which in many cases is not intended. Most of the times, we should also use the flag above.
+**Note:** Consul keys are the file paths relative to `--repo-root` plus `--repo-base-path`
+(prefixed with `--consul-base-path`).
 
 ### `--consul-url`
 
@@ -325,7 +337,8 @@ and write access to the same KV paths that are going to be replicated with the r
 > `require:` **no**
 > `example:` **`--consul-base-path=my/kv/base/path`**
 
-This is the prefix for all generated keys that Gonsul will look at.
+This is the prefix for all generated keys that Gonsul will look at. Leading and trailing slashes
+are ignored.
 
 **Note:** Remember that this base path **must not** be mirrored in the repository, as it will be
 automatically appended.
@@ -376,7 +389,8 @@ debugging information such
 as what tasks are being processed.
 - `INFO` In this mode it will output all the information below plus some useful information such
 as processed keys.
-- `ERROR` In this mode, Gonsul will only output only error messages.
+- `ERROR` In this mode, Gonsul will only output only error messages (and the table of operations,
+which is printed at every level).
 
 ### `--expand-json`
 
@@ -392,8 +406,11 @@ previous folder/file hierarchy and create single entries in Consul KV for each v
 caveats regarding the
 JSON file expanding. Some important ones are:
 
-- Any **arrays found** are inserted into Consul as a bracketed comma separated value string,
-for example: `["val1","val2","otherval"]`
+- Any **arrays found** are inserted into Consul as a bracketed, space separated value string,
+for example: `[val1 val2 otherval]`
+- **Empty strings and null values** create no key.
+- A file whose top level isn't an object (e.g. an array) is stored as one value under the
+file's key.
 - All the **boolean values** are inserted into Consul as strings `true` and `false`. This might
 break some applications
 when reading configuration, as they will be just strings after all.
@@ -408,7 +425,8 @@ Consul.
 > `default:` **false**
 > `example:` **`--expand-yaml=true`**
 
-This will tell Gonsul how to treat YAML files. If true, Gonsul will traverse the YAML files and
+This will tell Gonsul how to treat YAML (`.yaml` and `.yml`) files. If true, Gonsul will traverse
+the YAML files and
 append the path to the
 previous folder/file hierarchy and create single entries in Consul KV for each value.
 
@@ -416,8 +434,11 @@ previous folder/file hierarchy and create single entries in Consul KV for each v
 caveats regarding the
 YAML file expanding. Some important ones are:
 
-- Any **arrays found** are inserted into Consul as a bracketed comma separated value string,
-for example: `["val1","val2","otherval"]`
+- Any **arrays found** are inserted into Consul as a bracketed, space separated value string,
+for example: `[val1 val2 otherval]`
+- **Empty strings and null values** create no key.
+- A file whose top level isn't an object (e.g. an array) is stored as one value under the
+file's key.
 - All the **boolean values** are inserted into Consul as strings `true` and `false`. This might
 break some applications
 when reading configuration, as they will be just strings after all.
@@ -429,15 +450,21 @@ Consul.
 ### `--secrets-file`
 
 > `require:` **no**
-> `example:` **`--secret-files=secrets.json`**
+> `example:` **`--secrets-file=secrets.json`**
 
-This is the location for a secrets file. You can either pass a relative path and Gonsul will look
-for it into the
-`--repo-root` path or you can pass an absolute path. If this value is passed and the file is found
-and checked as valid,
+This is the location for a secrets file. You can either pass an absolute path or a relative one,
+which Gonsul looks for in the working directory and then in the
+`--repo-root` path. A cloned `--repo-root` belongs to Gonsul: files there that aren't committed are
+removed on every sync, so keep an uncommitted secrets file outside it. If this value is passed and
+the file is found and checked as valid,
 Gonsul will try to do an on-the-fly search and replace any placeholders for the corresponding
 values. This is done using
 [mustache](https://mustache.github.io/) template system.
+
+The file is read again on every sync (after the repository is updated), and it is never synced to
+Consul itself, even when it lives in the repository. A placeholder with no matching secret stops the
+sync with exit code 70, and so do mustache partials (`{{> file}}`), which would otherwise read files
+from the host.
 
 This file must be a valid JSON map, where the keys are the placeholders and the values the actual
 secrets.  An example
@@ -481,15 +508,15 @@ on the `--strategy` it is running at, will respond with some different behaviors
     to console all the Consul KV paths that are supposed to be deleted.
 
     2. **`HOOK`** Gonsul will repond to the HTTP request with error 503 and will also return the
-    following headers and values:
+    following headers and values (on any other error, `X-Gonsul-Error` carries its exit code):
         - `X-Gonsul-Error:10`
         - `X-Gonsul-Delete-Paths:path1/to/be/deleted,path2/to/be/deleted`
 
     3. **`POLL`** Gonsul will log all the paths to be deleted as ERRORS and carry on, over and over.
     In this mode you should monitor Gonsul logs to detect any found errors, and react appropriately.
     The errors will follow the syntax:
-        - `[ERROR] [28-01-2018 17:38:25 1234] error-10 path1/to/be/deleted`
-        - `[ERROR] [28-01-2018 17:38:25 5678] error-10 path2/to/be/deleted`
+        - `[ERROR] [Dec 10 17:38:25.123] stopping as there are deletes and Gonsul is running without
+          delete permission (--allow-deletes=false). Would delete: path1/to/be/deleted, path2/to/be/deleted`
 
 ### `--poll-interval`
 
@@ -509,7 +536,8 @@ running in
 
 This is the file extensions that Gonsul should consider as inputs to populate our Consul. Please
 set each extension
-without the dot, and separate each extension with a comma.
+without the dot, and separate each extension with a comma (spaces are ignored). Files inside `.git`
+are never read. An expanded YAML file must hold a single document.
 
 ### `--keep-ext`
 
@@ -537,7 +565,8 @@ code, such as:
 and Gonsul is running without
 delete permission. This error comes with the info about the Consul KV paths that would be deleted.
 
-- **20** - There was a problem on the initialization parameters /flags
+- **20** - There was a problem on the initialization parameters /flags (command line, `GONSUL_*`
+environment variables or the `--config` file), or the secrets file cannot be read or parsed.
 
 - **30** - This means there was an error connecting to Consul cluster. This can ben either ACL
 token, wrong endpoint, network, etc.
@@ -548,19 +577,16 @@ some reason. Try a dryrun to analyze all the operations Gonsul is trying to run.
 
 - **40** - This is a generic error when Gonsul fails to read an HTTP response.
 
-- **50** - This error is thrown when Gonsul could not encode a json payload for a transaction.
-Check **dryrun** for what operations
-Gonsul is trying to run.
-
 - **51** - This is when Gonsul could not decode a JSON payload. This can be either from a GET
 response from Consul, or more common
-when processing the filesystem and it found a corrupted JSON file - check your JSON files for
+when processing the filesystem and it found a corrupted JSON or YAML file - check your files for
 errors.
 
-- **60** - This occurs when Gonsul cannot clone the repository. Either because credentials are
-broken, or filesystem permissions.
+- **60** - This occurs when Gonsul cannot clone, fetch or read the repository. Either because
+credentials are broken, filesystem permissions, or `--repo-base-path` doesn't exist. Gonsul stops
+rather than treat unreadable files as deleted.
 
-- **70** - This error occurs when secret replacement fails.
+- **70** - This error occurs when secret replacement fails, including a placeholder with no secret.
 
 - **80** - This is a generic HTTP error. Run Gonsul in debug mode to look for more information
 regarding the error.

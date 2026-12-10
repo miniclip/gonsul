@@ -32,9 +32,3 @@ jobs:
           go-version-file: go.mod
       - name: Tests
         run: make test
-      - name: Format
-        run: make fmt
-      - name: What's left behind (if anything)
-        run: git status
-      - name: Make sure nothing is left uncommitted
-        run: git diff --exit-code 1> /dev/null

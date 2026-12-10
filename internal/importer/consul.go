@@ -1,78 +1,85 @@
 package importer
 
 import (
-	"strconv"
-
-	"github.com/miniclip/gonsul/internal/entities"
-	"github.com/miniclip/gonsul/internal/util"
-
 	"bytes"
 	"encoding/json"
-	"errors"
-	"io/ioutil"
+	"io"
 	"net/http"
+	"net/url"
+	"path"
+
+	"github.com/miniclip/gonsul/internal/util"
 )
 
-const consulTxnLimit = 64
-const maximumPayloadSize = 500000 // max size is actually 512kb
+type consul struct {
+	url    string // no trailing slash
+	acl    string
+	client *http.Client
+}
 
-// processConsulTransaction ...
-func (i *importer) processConsulTransaction(transactions []entities.ConsulTxn, batchNumber int) {
-	batch := strconv.Itoa(batchNumber)
-
-	// Encode our transaction into a JSON payload
-	jsonPayload, err := json.Marshal(transactions)
+// list returns every key under prefix with its base64 value.
+func (c consul) list(prefix string) (map[string]string, error) {
+	kv := url.URL{Path: path.Join("/v1/kv", prefix) + "/"}
+	resp, body, err := c.do(http.MethodGet, kv.EscapedPath()+"?recurse=true", nil)
 	if err != nil {
-		util.ExitError(errors.New("Marshal: "+err.Error()+" in Batch "+batch), util.ErrorFailedJsonEncode, i.logger)
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return map[string]string{}, nil
+	}
+	if resp.StatusCode >= 400 {
+		return nil, util.Errorf(util.ErrorFailedConsulConnection, "Invalid response from consul: %s", resp.Status)
 	}
 
-	// Create our URL
-	consulUrl := i.config.GetConsulURL() + "/v1/txn"
-
-	// build our request
-	i.logger.PrintDebug("CONSUL: creating PUT request for Batch " + batch)
-	req, err := http.NewRequest("PUT", consulUrl, bytes.NewBuffer(jsonPayload))
-	if err != nil {
-		util.ExitError(errors.New("NewRequestPUT"+err.Error()+" in Batch "+batch), util.ErrorFailedConsulConnection, i.logger)
+	var entries []struct{ Key, Value string }
+	if err := json.Unmarshal(body, &entries); err != nil {
+		return nil, util.Errorf(util.ErrorFailedJsonDecode, "Unmarshal: %w", err)
 	}
-
-	// Set ACL token
-	if i.config.GetConsulACL() != "" {
-		req.Header.Set("X-Consul-Token", i.config.GetConsulACL())
+	live := make(map[string]string, len(entries))
+	for _, e := range entries {
+		live[e.Key] = e.Value
 	}
+	return live, nil
+}
 
-	// Send the request via a client
-	// Do sends an HTTP request and
-	// returns an HTTP response
-	i.logger.PrintDebug("CONSUL: calling PUT request for Batch " + batch)
-	resp, err := i.client.Do(req)
-	if err != nil {
-		util.ExitError(errors.New("DoPUT: "+err.Error()+" for Batch "+batch), util.ErrorFailedConsulConnection, i.logger)
-	}
-
-	// Clean response after function ends
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			i.logger.PrintError("Could not close Consul http body")
+func (c consul) txn(ops []op) error {
+	payload := []byte("[")
+	for i, o := range ops {
+		if i > 0 {
+			payload = append(payload, ',')
 		}
-	}()
+		payload = append(payload, o.json()...)
+	}
+	payload = append(payload, ']')
 
-	// Read the response body
-	i.logger.PrintDebug("CONSUL: reading PUT response from Batch " + batch)
-	bodyBytes, err := ioutil.ReadAll(resp.Body)
+	resp, body, err := c.do(http.MethodPut, "/v1/txn", payload)
 	if err != nil {
-		util.ExitError(errors.New("ReadPutResponse: "+err.Error()+" in Batch "+batch), util.ErrorFailedReadingResponse, i.logger)
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return util.Errorf(util.ErrorFailedConsulTxn, "TransactionError: %s", body)
+	}
+	return nil
+}
+
+func (c consul) do(method, path string, payload []byte) (*http.Response, []byte, error) {
+	req, err := http.NewRequest(method, c.url+path, bytes.NewReader(payload))
+	if err != nil {
+		return nil, nil, util.Errorf(util.ErrorFailedConsulConnection, "%s %s: %w", method, path, err)
+	}
+	if c.acl != "" {
+		req.Header.Set("X-Consul-Token", c.acl)
 	}
 
-	// Cast response to string
-	bodyString := string(bodyBytes)
-
-	if resp.StatusCode != 200 {
-		util.ExitError(errors.New("TransactionError: "+bodyString+" in Batch "+batch), util.ErrorFailedConsulTxn, i.logger)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, nil, util.Errorf(util.ErrorFailedConsulConnection, "%s: %w", method, err)
 	}
+	defer resp.Body.Close()
 
-	// All good. Output some status for each transaction operation
-	for _, txn := range transactions {
-		i.logger.PrintInfo("Operation: " + *txn.KV.Verb + " Path: " + *txn.KV.Key + " Batch: " + batch)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, util.Errorf(util.ErrorFailedReadingResponse, "%s %s: reading response: %w", method, path, err)
 	}
+	return resp, body, nil
 }

@@ -1,64 +1,78 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+
 	"github.com/miniclip/gonsul/app"
 	"github.com/miniclip/gonsul/internal/config"
 	"github.com/miniclip/gonsul/internal/exporter"
 	"github.com/miniclip/gonsul/internal/importer"
 	"github.com/miniclip/gonsul/internal/util"
+)
 
-	"fmt"
-	"net/http"
-	"os"
-	"time"
+// Set by the Makefile with -ldflags -X.
+var (
+	version   string
+	buildDate string
 )
 
 func main() {
-	defer func() {
-		if r := recover(); r != nil {
-			var recoveredError = r.(util.GonsulError)
-			os.Exit(recoveredError.Code)
-		}
-	}()
-
-	start()
-}
-
-func start() {
-	// Build our configuration
-	cfg, err := config.NewConfig()
+	cfg, err := config.Load(os.Args[1:])
 	if err != nil {
-		util.ExitError(err, util.ErrorBadParams, util.NewLogger(0))
+		util.NewLogger(util.LogLevelErr).PrintError(err.Error())
+		os.Exit(util.ErrorBadParams)
 	}
-
-	// Build our logger
-	logger := util.NewLogger(cfg.GetLogLevel())
-
-	// Are we just printing the app version
-	if cfg.IsShowVersion() {
-		fmt.Println("Gonsul version: " + app.Version)
-		fmt.Println("Build date: " + app.BuildDate)
+	if cfg.ShowVersion {
+		fmt.Println("Gonsul version: " + version)
+		fmt.Println("Build date: " + buildDate)
 		return
 	}
 
-	// Build all dependencies for our application
-	hookHttpServer := app.NewHookHttp(cfg, logger)
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = cfg.GetTLSConfig()
-	httpClient := &http.Client{Transport: transport, Timeout: time.Second * time.Duration(cfg.GetTimeout())}
-	exp := exporter.NewExporter(cfg, logger)
-	imp := importer.NewImporter(cfg, logger, httpClient)
-	sigChannel := make(chan os.Signal)
-	// Build our Applications
-	once := app.NewOnce(cfg, logger, exp, imp)
-	hook := app.NewHook(hookHttpServer, cfg, logger, once)
-	poll := app.NewPoll(cfg, logger, once, 0)
-	// Build our main Application container
-	application := app.NewApplication(cfg, once, hook, poll, sigChannel)
+	log := util.NewLogger(cfg.LogLevel)
 
-	// Start our application
-	application.Start()
+	// On SIGINT/SIGTERM exit at once, or after the Consul writes in flight, with their result.
+	var writing sync.Mutex
+	var writeErr error // guarded by writing
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-signals
+		fmt.Print(" Interrupt received, waiting for work to finish... ")
+		code := 0
+		if !writing.TryLock() {
+			writing.Lock()
+			if code = util.ExitCode(writeErr); writeErr != nil {
+				log.PrintError(writeErr.Error())
+			}
+		}
+		fmt.Print(" Quitting!")
+		os.Exit(code)
+	}()
 
-	// We're still here, all went well, good bye
-	logger.PrintInfo("Quitting... bye.")
+	imp := importer.New(cfg, log)
+	err = app.Run(cfg, log, func() error {
+		log.PrintDebug("Starting data retrieve from GIT")
+		desired, err := exporter.Export(cfg, log)
+		if err != nil {
+			return err
+		}
+		log.PrintDebug("Starting data import to Consul")
+		plan, err := imp.Plan(desired)
+		if err != nil || cfg.DryRun() {
+			return err
+		}
+		writing.Lock()
+		defer writing.Unlock()
+		writeErr = imp.Apply(plan)
+		return writeErr
+	})
+	if err != nil {
+		log.PrintError(err.Error())
+		os.Exit(util.ExitCode(err))
+	}
+	log.PrintInfo("Quitting... bye.")
 }
