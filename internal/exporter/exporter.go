@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/cbroglie/mustache"
@@ -44,62 +43,78 @@ func Export(cfg config.Config, log *util.Logger) (map[string]string, error) {
 		log.PrintInfo("EXPORTER: Skipping Git clone, using local path: " + cfg.RepoRootDir)
 	}
 
-	var secrets map[string]string
-	var secretsFile os.FileInfo
+	// Every read goes through root: symlinks can't lead outside the repository.
+	root, err := os.OpenRoot(cfg.RepoRootDir)
+	if err != nil {
+		return nil, util.Errorf(util.ErrorFailedCloning, "reading repository: %w", err)
+	}
+	defer root.Close()
+
+	r := &reader{cfg: cfg, root: root, kv: map[string]string{}, render: func(s string) (string, error) { return s, nil }}
 	if cfg.SecretsFile != "" {
-		var err error
-		if secretsFile, secrets, err = loadSecrets(cfg); err != nil {
+		secrets, err := r.loadSecrets()
+		if err != nil {
 			return nil, err
+		}
+		r.render = func(s string) (string, error) {
+			out, err := mustache.RenderPartials(s, noPartials{}, secrets)
+			if err != nil {
+				return "", util.Errorf(util.ErrorFailedMustache, "MustacheRender: %w", err)
+			}
+			return out, nil
 		}
 	}
 
-	kv, err := readDir(cfg, path.Join(cfg.RepoRootDir, cfg.RepoBasePath), secretsFile)
-	if err != nil {
+	base := strings.Trim(path.Clean("/"+cfg.RepoBasePath), "/")
+	if base == "" {
+		base = "."
+	}
+	if err := r.readDir(base); err != nil {
 		return nil, err
 	}
 
-	for k, v := range kv {
-		if cfg.SecretsFile != "" {
-			if v, err = mustache.RenderPartials(v, noPartials{}, secrets); err != nil {
-				return nil, util.Errorf(util.ErrorFailedMustache, "MustacheRender: %s: %w", k, err)
-			}
-		}
+	for k, v := range r.kv {
 		if v == "" {
-			delete(kv, k)
-		} else {
-			kv[k] = v
+			delete(r.kv, k)
 		}
 	}
-	return kv, nil
+	return r.kv, nil
 }
 
-// loadSecrets reads --secrets-file, relative to the working directory or else to --repo-root,
-// and returns its FileInfo so the file itself is never synced.
-func loadSecrets(cfg config.Config) (os.FileInfo, map[string]string, error) {
-	file := cfg.SecretsFile
+type reader struct {
+	cfg     config.Config
+	root    *os.Root
+	secrets os.FileInfo // never synced
+	render  func(string) (string, error)
+	kv      map[string]string
+}
+
+// loadSecrets reads --secrets-file, relative to the working directory or else to --repo-root.
+func (r *reader) loadSecrets() (map[string]string, error) {
+	file, stat, read := r.cfg.SecretsFile, os.Stat, os.ReadFile
 	if _, err := os.Stat(file); os.IsNotExist(err) && !filepath.IsAbs(file) {
-		file = filepath.Join(cfg.RepoRootDir, file)
+		stat, read = r.root.Stat, r.root.ReadFile
 	}
-	info, err := os.Stat(file)
+	info, err := stat(file)
 	if err != nil {
-		return nil, nil, util.Errorf(util.ErrorBadParams, "the provided secrets file (%s) cannot be read: %w", cfg.SecretsFile, err)
+		return nil, util.Errorf(util.ErrorBadParams, "the provided secrets file (%s) cannot be read: %w", r.cfg.SecretsFile, err)
 	}
-	content, err := os.ReadFile(file)
+	content, err := read(file)
 	if err != nil {
-		return nil, nil, util.Errorf(util.ErrorBadParams, "the provided secrets file (%s) cannot be read: %w", cfg.SecretsFile, err)
+		return nil, util.Errorf(util.ErrorBadParams, "the provided secrets file (%s) cannot be read: %w", r.cfg.SecretsFile, err)
 	}
 	var secrets map[string]string
 	if err := json.Unmarshal(content, &secrets); err != nil {
-		return nil, nil, util.Errorf(util.ErrorBadParams, "could not parse secrets file (%s): %w", cfg.SecretsFile, err)
+		return nil, util.Errorf(util.ErrorBadParams, "could not parse secrets file (%s): %w", r.cfg.SecretsFile, err)
 	}
-	return info, secrets, nil
+	r.secrets = info
+	return secrets, nil
 }
 
 // A missing or unreadable file must fail: read as empty, its keys would be deleted.
 // So do symlinks: followed, they read outside the repository; skipped, their keys go.
-func readDir(cfg config.Config, dir string, skip os.FileInfo) (map[string]string, error) {
-	kv := map[string]string{}
-	err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, err error) error {
+func (r *reader) readDir(dir string) error {
+	return fs.WalkDir(r.root.FS(), dir, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return util.Errorf(util.ErrorFailedCloning, "reading repository: %w", err)
 		}
@@ -107,30 +122,25 @@ func readDir(cfg config.Config, dir string, skip os.FileInfo) (map[string]string
 			return fs.SkipDir
 		}
 		if !d.IsDir() && !d.Type().IsRegular() {
-			return util.Errorf(util.ErrorFailedCloning, "reading repository: %s is not a regular file", file)
+			return util.Errorf(util.ErrorFailedCloning, "reading repository: %s is not a regular file", name)
 		}
-		if d.IsDir() || !slices.Contains(cfg.ValidExtensions, strings.TrimPrefix(filepath.Ext(file), ".")) {
+		if d.IsDir() || !slices.Contains(r.cfg.ValidExtensions, strings.TrimPrefix(path.Ext(name), ".")) {
 			return nil
 		}
-		if skip != nil {
-			if info, err := os.Stat(file); err == nil && os.SameFile(info, skip) {
+		if r.secrets != nil {
+			if info, err := d.Info(); err == nil && os.SameFile(info, r.secrets) {
 				return nil
 			}
 		}
-		content, err := os.ReadFile(file)
+		content, err := r.root.ReadFile(name)
 		if err != nil {
 			return util.Errorf(util.ErrorFailedCloning, "reading repository: %w", err)
 		}
 		if len(bytes.TrimSpace(content)) == 0 {
 			return nil
 		}
-		rel, err := filepath.Rel(dir, file)
-		if err != nil {
-			return err
-		}
-		return addFile(cfg, filepath.ToSlash(rel), content, kv)
+		return r.addFile(strings.TrimPrefix(name, dir+"/"), content)
 	})
-	return kv, err
 }
 
 // Structured files must parse, expanded or not.
@@ -141,6 +151,67 @@ var formats = map[string]struct {
 	".json": {decodeJSON, func(c config.Config) bool { return c.ExpandJSON }},
 	".yaml": {decodeYAML, func(c config.Config) bool { return c.ExpandYAML }},
 	".yml":  {decodeYAML, func(c config.Config) bool { return c.ExpandYAML }},
+}
+
+// addFile stores the rendered file whole, or one rendered value per leaf when expanded.
+func (r *reader) addFile(rel string, content []byte) error {
+	ext := path.Ext(rel)
+	key := rel
+	if !r.cfg.KeepFileExt {
+		key = strings.TrimSuffix(rel, ext)
+	}
+	parseError := func(err error) error {
+		return util.Errorf(util.ErrorFailedJsonDecode, "error parsing %s file: %s with Message: %s", strings.ToUpper(ext[1:]), key, err)
+	}
+
+	f, structured := formats[ext]
+	if !structured || !f.expand(r.cfg) {
+		value, err := r.render(string(content))
+		if err != nil {
+			return err
+		}
+		if structured {
+			if _, err := f.decode([]byte(value)); err != nil {
+				return parseError(err)
+			}
+		}
+		r.kv[key] = value
+		return nil
+	}
+
+	docs, err := f.decode(content)
+	if err == nil && len(docs) > 1 {
+		err = errors.New("cannot expand more than one document")
+	}
+	if err != nil {
+		return parseError(err)
+	}
+	for _, doc := range docs {
+		if err := r.flatten(key, doc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// flatten stores one key per leaf; arrays are stored whole, nulls not at all.
+func (r *reader) flatten(key string, value any) error {
+	switch v := value.(type) {
+	case map[string]any:
+		for k, child := range v {
+			if err := r.flatten(key+"/"+k, child); err != nil {
+				return err
+			}
+		}
+	case nil:
+	default:
+		s, err := r.render(fmt.Sprint(v))
+		if err != nil {
+			return err
+		}
+		r.kv[key] = s
+	}
+	return nil
 }
 
 // decodeJSON keeps numbers as written: float64 would round 9007199254740993 and drop 1.10's 0.
@@ -161,58 +232,47 @@ func decodeYAML(data []byte) ([]any, error) {
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	var docs []any
 	for {
-		var v any
+		var v yamlValue
 		if err := d.Decode(&v); err == io.EOF {
 			return docs, nil
 		} else if err != nil {
 			return nil, err
 		}
-		docs = append(docs, v)
+		docs = append(docs, v.v)
 	}
 }
 
-func addFile(cfg config.Config, rel string, content []byte, kv map[string]string) error {
-	ext := filepath.Ext(rel)
-	key := rel
-	if !cfg.KeepFileExt {
-		key = strings.TrimSuffix(rel, ext)
-	}
+// yamlValue keeps scalars as written: decoded, 0644 would turn into 420 and dates into times.
+type yamlValue struct{ v any }
 
-	if f, ok := formats[ext]; ok {
-		docs, err := f.decode(content)
-		if err == nil && len(docs) > 1 && f.expand(cfg) {
-			err = errors.New("cannot expand more than one document")
+func (y *yamlValue) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.MappingNode:
+		var m map[string]yamlValue // decoding the mapping resolves merge keys
+		if err := n.Decode(&m); err != nil {
+			return err
 		}
-		if err != nil {
-			return util.Errorf(util.ErrorFailedJsonDecode, "error parsing %s file: %s with Message: %s", strings.ToUpper(ext[1:]), key, err)
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[k] = v.v
 		}
-		if f.expand(cfg) {
-			for _, doc := range docs {
-				flatten(key, doc, kv)
-			}
-			return nil
+		y.v = out
+	case yaml.SequenceNode:
+		var s []yamlValue
+		if err := n.Decode(&s); err != nil {
+			return err
+		}
+		out := make([]any, len(s))
+		for i, v := range s {
+			out[i] = v.v
+		}
+		y.v = out
+	case yaml.AliasNode:
+		return y.UnmarshalYAML(n.Alias)
+	case yaml.ScalarNode:
+		if n.ShortTag() != "!!null" {
+			y.v = n.Value
 		}
 	}
-
-	kv[key] = string(content)
 	return nil
-}
-
-// flatten stores one key per leaf; arrays are stored whole, nulls not at all.
-func flatten(key string, value any, kv map[string]string) {
-	switch v := value.(type) {
-	case map[string]any:
-		for k, child := range v {
-			flatten(key+"/"+k, child, kv)
-		}
-	case map[any]any: // YAML mapping with non-string keys
-		for k, child := range v {
-			flatten(key+"/"+fmt.Sprint(k), child, kv)
-		}
-	case nil:
-	case float64: // YAML floats; %v would print 1000000 as 1e+06
-		kv[key] = strconv.FormatFloat(v, 'f', -1, 64)
-	default:
-		kv[key] = fmt.Sprint(v)
-	}
 }

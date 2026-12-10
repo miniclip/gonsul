@@ -104,7 +104,7 @@ of KV paths that it
 would delete, allowing a team member to decide whether to manually run the operation or investigate
 any ACL problem
 before disaster.
-- Gonsul **handles secrets substitution** using [mustache.go](https://github.com/hoisie/mustache)
+- Gonsul **handles secrets substitution** using [mustache](https://github.com/cbroglie/mustache)
 avoiding the need of
 extra tooling for this small task. In our case, having all our configurations in GIT is a really
 important way to keep a
@@ -116,6 +116,8 @@ this below)
 - Finally Gonsul **does not rely on any OS external tool** (such as GIT) as it does not shell out
 any operations. All
 tasks are natively handled by Gonsul, as long as filesystem and network permission/access exists.
+The one exception is a local repository URL (a path or `file://`), which goes through the host's
+`git`.
 
 ## Available Flags
 
@@ -222,7 +224,8 @@ example)
 This flag will tell Gonsul where it should clone/checkout the repository from. This should be a
 fully qualified GIT url
 (either ssh, http or https). Please provide the full URL, with any ports, credentials or whatever
-you would normally use.
+you would normally use. Credentials can change between runs (e.g. a rotated token) and are never
+printed.
 
 **Note:** If you do not provide this flag, Gonsul will still look at the filesystem `--repo-root`
 folder and try to
@@ -289,7 +292,8 @@ this folder down.
 
 **Note2:** Symlinks under this path are not supported: Gonsul stops with exit code 60 rather than
 read outside the repository or drop the keys behind them. Git submodules are updated to the commit
-the repository records on every sync.
+the repository records on every sync; a remote repository can't use local (path or `file://`)
+submodule URLs.
 
 ### `--repo-root`
 

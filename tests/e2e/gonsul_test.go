@@ -125,16 +125,25 @@ func TestValues(t *testing.T) {
 	e := setup(t, map[string]string{
 		"n.json":    `{"big": 1000000, "small": 0.000001, "id": 9007199254740993, "ratio": 1.10, "empty": ""}`,
 		"list.json": `[1, 2]`,
-		"y.yml":     "ports: {80: http}\n",
+		"y.yml":     "ports: {80: http}\nmode: 0644\nzip: 02134\nd: 2024-01-01\nhex: 0x1F\nver: 1.10\nnone: ~\n",
+		"m.yml":     "base: &b {x: 1}\nderived:\n  <<: *b\n  y: 2\n",
 	})
 	assertCode(t, e.gonsul("--expand-json", "--expand-yaml", "--input-ext=json,yml"), 0)
 	assertKV(t, e.kv(), map[string]string{
-		"n/big":      "1000000",
-		"n/small":    "0.000001",
-		"n/id":       "9007199254740993",
-		"n/ratio":    "1.10",
-		"list":       "[1 2]",
-		"y/ports/80": "http",
+		"n/big":       "1000000",
+		"n/small":     "0.000001",
+		"n/id":        "9007199254740993",
+		"n/ratio":     "1.10",
+		"list":        "[1 2]",
+		"y/ports/80":  "http",
+		"y/mode":      "0644",
+		"y/zip":       "02134",
+		"y/d":         "2024-01-01",
+		"y/hex":       "0x1F",
+		"y/ver":       "1.10",
+		"m/base/x":    "1",
+		"m/derived/x": "1",
+		"m/derived/y": "2",
 	})
 }
 
@@ -159,6 +168,16 @@ func TestSecretsFileInRepo(t *testing.T) {
 	e := setup(t, map[string]string{"db.txt": "pass={{{PASS}}}", "secrets.json": `{"PASS": "s&cret"}`})
 	assertCode(t, e.gonsul("--secrets-file=secrets.json"), 0)
 	assertKV(t, e.kv(), map[string]string{"db": "pass=s&cret"})
+}
+
+// What's validated must be what's written: secrets are rendered before validation.
+func TestSecretsBreakingJSONFail(t *testing.T) {
+	e := setup(t, map[string]string{"a.json": `{"p": "{{{P}}}"}`, "secrets.json": `{"P": "pa\\ss\"word"}`})
+	assertCode(t, e.gonsul("--secrets-file=secrets.json"), 51)
+	assertKV(t, e.kv(), map[string]string{})
+
+	assertCode(t, e.gonsul("--secrets-file=secrets.json", "--expand-json"), 0)
+	assertKV(t, e.kv(), map[string]string{"a/p": `pa\ss"word`})
 }
 
 // mustache partials would read any file on the host into Consul.
@@ -422,12 +441,19 @@ func TestSymlinksFail(t *testing.T) {
 		assertKV(t, e.kv(), map[string]string{})
 	})
 
-	t.Run("base path", func(t *testing.T) {
+	t.Run("base path inside the repository", func(t *testing.T) {
 		e := setup(t, map[string]string{"real/a.txt": "1"})
-		assertCode(t, e.gonsul("--repo-base-path=real"), 0)
 		e.repo.symlink("real", "configs")
-		assertCode(t, e.gonsul("--repo-base-path=configs", "--allow-deletes=true"), 60)
+		assertCode(t, e.gonsul("--repo-base-path=configs"), 0)
 		assertKV(t, e.kv(), map[string]string{"a": "1"})
+	})
+
+	t.Run("parent of the base path leaving the repository", func(t *testing.T) {
+		e := setup(t, map[string]string{"a.txt": "1"})
+		writeFiles(t, filepath.Join(filepath.Dir(e.root), "outside"), map[string]string{"prod/leak.txt": "secret"})
+		e.repo.symlink("../outside", "cfg")
+		assertCode(t, e.gonsul("--repo-base-path=cfg/prod"), 60)
+		assertKV(t, e.kv(), map[string]string{})
 	})
 }
 
