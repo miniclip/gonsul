@@ -83,6 +83,13 @@ CI runs both on every pull request, and publishes the Docker image only when the
 A weekly `govulncheck` run (also on changes to `go.mod`/`go.sum`) opens an issue when a known
 vulnerability affects Gonsul.
 
+### Releasing
+
+Push a `vX.Y.Z` tag on master. Once every check passes, CI publishes the Docker image (amd64 and
+arm64) and attaches the binaries and `SHA256SUMS` to the tag's GitHub release, creating a draft with
+generated notes if there is none yet. Edit the notes and publish the draft. `make release` builds
+the same files locally.
+
 ### Code Style
 
 - Do not introduce trailing whitespace

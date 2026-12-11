@@ -18,6 +18,20 @@ build:
 	go build ${LDFLAGS_APP} -o ${APP_BINARY} ${APP}
 	@echo "=== Done ==="
 
+# Zips attached to GitHub releases (one static binary each) and their checksums, in dist/
+RELEASE_TARGETS=linux/amd64:linux linux/arm64:linux-arm64 darwin/amd64:osx-amd64 darwin/arm64:osx-arm64
+release:
+	@echo "=== Building release ${VERSION} ==="
+	rm -rf dist && mkdir dist
+	@for target in ${RELEASE_TARGETS}; do \
+		platform=$${target%%:*}; name=$${target##*:}; \
+		CGO_ENABLED=0 GOOS=$${platform%/*} GOARCH=$${platform#*/} \
+			go build ${LDFLAGS_APP} -trimpath -o dist/$$name/gonsul ${APP} || exit 1; \
+		(cd dist/$$name && zip -q -X ../$$name-gonsul.zip gonsul) || exit 1; \
+	done
+	cd dist && shasum -a 256 *.zip > SHA256SUMS
+	@echo "=== Done ==="
+
 # Validates the correct format of the code
 fmt:
 	@echo "=== Validating code compliance ==="
@@ -56,4 +70,4 @@ ifdef MARKDOWNLINT
 else
 	@echo "Not executing Markdown linting: 'markdownlint' (https://github.com/DavidAnson/markdownlint) not available"
 endif
-.PHONY: build fmt test e2e env markdownlint
+.PHONY: build release fmt test e2e env markdownlint

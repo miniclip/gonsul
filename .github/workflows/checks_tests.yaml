@@ -78,3 +78,29 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+  # Attaches the binaries to the tag's GitHub release; with no release yet, drafts one to edit.
+  release:
+    needs: [checks, tests, e2e]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: 'ubuntu-latest'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repo
+        uses: 'actions/checkout@v7'
+      - name: Install Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Build
+        env:
+          TAG: ${{ github.ref_name }}
+        run: make release VERSION="$TAG"
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 ||
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/*.zip dist/SHA256SUMS --clobber
