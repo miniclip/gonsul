@@ -11,6 +11,7 @@ on:
     paths:
       - 'go.mod'
       - 'go.sum'
+      - 'Dockerfile'
       - '.github/workflows/vulncheck.yaml'
   pull_request:
     branches:
@@ -18,10 +19,10 @@ on:
     paths:
       - 'go.mod'
       - 'go.sum'
+      - 'Dockerfile'
       - '.github/workflows/vulncheck.yaml'
 permissions:
   contents: read
-  issues: write
 jobs:
   govulncheck:
     runs-on: 'ubuntu-latest'
@@ -34,13 +35,37 @@ jobs:
           go-version: stable # what the Docker image is built with; stdlib advisories depend on it
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+  # The Alpine packages and the Go binary in the image. Scheduled runs scan what users pull;
+  # changes scan a fresh build. Only fixable HIGH/CRITICAL findings fail.
+  image:
+    runs-on: 'ubuntu-latest'
+    env:
+      IMAGE: "${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'gonsul:scan' || 'minicliposs/gonsul:latest' }}"
+    steps:
+      - name: Checkout repo
+        uses: 'actions/checkout@v7'
+      - name: Build
+        if: env.IMAGE == 'gonsul:scan'
+        run: docker build -t "$IMAGE" .
+      - name: Trivy
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0
+          image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$IMAGE"
+  report:
+    needs: [govulncheck, image]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: 'ubuntu-latest'
+    permissions:
+      issues: write
+    steps:
       - name: Open an issue
-        if: failure() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TITLE: 'Weekly vulnerability check failed'
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[]')" ]; then
-            gh issue create --title "$TITLE" --body "govulncheck reported vulnerabilities (or failed) on master: $RUN"
+            gh issue create --title "$TITLE" --body "A scheduled scan found vulnerabilities (or failed): $RUN
+          If only the image scan failed, re-running the image job of the latest master run republishes it on a patched Alpine."
           fi
