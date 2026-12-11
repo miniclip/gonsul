@@ -80,6 +80,8 @@ in the pull request for guidance.
   taken, set `GONSUL_E2E_HOOK`, e.g. `GONSUL_E2E_HOOK='[::1]:8000'`.
 
 CI runs both on every pull request, and publishes the Docker image only when they pass.
+A weekly `govulncheck` run (also on changes to `go.mod`/`go.sum`) opens an issue when a known
+vulnerability affects Gonsul.
 
 ### Code Style
 
